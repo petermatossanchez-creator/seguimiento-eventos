@@ -217,6 +217,30 @@ function ir(vista) {
   window.scrollTo(0, 0);
 }
 
+function pintarBannerDemo() {
+  var b = document.getElementById('banner-demo');
+  if (!estado.demo) { if (b) { b.parentNode.removeChild(b); } return; }
+  if (b) { return; }
+  b = document.createElement('div');
+  b.id = 'banner-demo';
+  b.style.cssText = 'background:#FFF4D6;border:1px solid #F0E0B8;color:#9C6500;' +
+    'border-radius:12px;padding:11px 13px;margin:0 0 12px;font-size:12.5px;' +
+    'line-height:1.45';
+  b.innerHTML = '<strong>MODO DEMOSTRACIÓN.</strong> Lo que ve son datos de ' +
+    'ejemplo y <strong>nada de lo que escriba aquí llega a su hoja de ' +
+    'cálculo</strong>. ' +
+    '<button type="button" id="banner-demo-ir" style="margin-top:8px;' +
+    'display:block;background:#1B4332;color:#fff;border:0;border-radius:9px;' +
+    'padding:9px 14px;font-size:13px;font-weight:700;cursor:pointer">' +
+    'Conectar con mi hoja</button>';
+  var cont = document.getElementById('contenido');
+  cont.insertBefore(b, cont.firstChild);
+  document.getElementById('banner-demo-ir').addEventListener('click', function () {
+    ir('ajustes');
+    pintarAjustes();
+  });
+}
+
 function pintarChip() {
   var c = $('#chip-con');
   if (estado.demo) { c.textContent = 'DEMO'; c.className = 'chip demo'; return; }
@@ -778,6 +802,7 @@ function guardarAjustes(ev) {
   guardarLS(LS.cfg, { url: estado.url, token: estado.token,
                       usuario: estado.usuario, demo: estado.demo });
   pintarChip();
+  pintarBannerDemo();
   aviso('Ajustes guardados.', 'bien');
   cargarCatalogo(true).then(function () { return cargarEventos(); });
 }
@@ -1303,19 +1328,29 @@ function arrancar() {
   estado.cola = leerLS(LS.cola, []);
   estado.sync = leerLS(LS.fecha, '');
 
-  /* Sin configurar y sin datos: arranca en demostración para que se pueda ver. */
-  if (!estado.url && !estado.token && !estado.eventos.length && cfg.demo === undefined) {
-    estado.demo = true;
-    guardarLS(LS.cfg, { url: '', token: '', usuario: '', demo: true });
-  }
+  /* Sin configurar NO se activa la demostración sola: se lleva al usuario a
+     Ajustes. Antes arrancaba en demo y la gente creía estar guardando en su
+     hoja cuando en realidad era una simulación. */
+  var sinConfigurar = !estado.url && !estado.token && !estado.demo;
 
   conectarEventos();
   pintarChip();
+  pintarBannerDemo();
   pintarPanel();
   pintarEventos();
   pintarAjustes();
 
   $('#splash').classList.add('oculto');
+
+  if (sinConfigurar) {
+    ir('ajustes');
+    pintarAjustes();
+    $('#ajustes-estado').innerHTML =
+      '<strong>Falta conectar la app con su hoja de cálculo.</strong><br>' +
+      'Escriba arriba la dirección que termina en /exec y el token, y pulse ' +
+      'Guardar. Si solo quiere ver cómo funciona antes de conectarla, marque ' +
+      'la casilla de modo demostración: en ese modo nada se guarda en su hoja.';
+  }
 
   cargarCatalogo(false)
     .then(function () { return sincronizar(); })

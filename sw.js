@@ -1,7 +1,14 @@
-/* Service worker: guarda el armazon de la app para que abra sin conexion.
-   Las llamadas al servidor (Apps Script) nunca se guardan en cache: siempre
-   deben ir a la red, porque son datos que cambian. */
-var CACHE = 'seguimiento-eventos-v1';
+/* Service worker: permite que la app abra sin conexión.
+ *
+ * Estrategia:
+ *   - Programa (html, js, css, manifest): PRIMERO LA RED, y si no hay señal se
+ *     sirve la copia guardada. Así una versión nueva llega siempre en cuanto el
+ *     teléfono tenga internet, sin que nadie tenga que borrar nada.
+ *   - Iconos: primero la copia guardada, porque no cambian.
+ *   - Llamadas al servidor de Apps Script: nunca se guardan, siempre van a la
+ *     red, porque son datos que cambian a cada momento.
+ */
+var CACHE = 'seguimiento-eventos-v2';
 var ARMAZON = [
   './', './index.html', './estilos.css', './app.js', './manifest.json',
   './iconos/icono-192.png', './iconos/icono-512.png',
@@ -28,24 +35,43 @@ self.addEventListener('activate', function (ev) {
   );
 });
 
+function esImagen(url) {
+  return /\.(png|jpg|jpeg|svg|webp|ico)$/i.test(url.pathname);
+}
+
 self.addEventListener('fetch', function (ev) {
   var req = ev.request;
-  if (req.method !== 'GET') { return; }                       // escrituras: a la red
+  if (req.method !== 'GET') { return; }                    // escrituras: a la red
   var url = new URL(req.url);
-  if (url.origin !== self.location.origin) { return; }        // servidor externo: a la red
+  if (url.origin !== self.location.origin) { return; }     // servidor externo: a la red
 
+  if (esImagen(url)) {
+    ev.respondWith(
+      caches.match(req).then(function (hit) {
+        return hit || fetch(req).then(function (resp) {
+          if (resp && resp.ok) {
+            var copia = resp.clone();
+            caches.open(CACHE).then(function (c) { c.put(req, copia); });
+          }
+          return resp;
+        });
+      })
+    );
+    return;
+  }
+
+  /* Programa: primero la red, con la copia guardada como respaldo. */
   ev.respondWith(
-    caches.match(req).then(function (hit) {
-      var red = fetch(req).then(function (resp) {
-        if (resp && resp.ok) {
-          var copia = resp.clone();
-          caches.open(CACHE).then(function (c) { c.put(req, copia); });
-        }
-        return resp;
-      }).catch(function () {
+    fetch(req).then(function (resp) {
+      if (resp && resp.ok) {
+        var copia = resp.clone();
+        caches.open(CACHE).then(function (c) { c.put(req, copia); });
+      }
+      return resp;
+    }).catch(function () {
+      return caches.match(req).then(function (hit) {
         return hit || caches.match('./index.html');
       });
-      return hit || red;                                       // cache primero, luego red
     })
   );
 });
