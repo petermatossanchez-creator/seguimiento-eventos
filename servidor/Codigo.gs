@@ -69,11 +69,17 @@ const METODOS_PAGO = ['Efectivo', 'Transferencia', 'Tarjeta', 'Cheque', 'Otro'];
 
 /* Lo que esta version del servidor sabe hacer. La app lo consulta para
    habilitar o esconder modulos y asi no romperse con servidores viejos. */
-const CAPACIDADES = ['pagos', 'lineas', 'editar', 'catalogo_edit'];
+const CAPACIDADES = ['pagos', 'lineas', 'editar', 'catalogo_edit', 'config'];
 
 const CONFIG_INICIAL = [
   ['token', '', 'Token de acceso de la app. No lo comparta.'],
-  ['negocio', 'Sabor Criollo Picaderas & Buffet', 'Nombre del negocio'],
+  ['negocio', 'Bocadillos Rich Taste', 'Nombre del negocio'],
+  ['subtitulo', 'CATERING - PICADERAS - BUFFET - EVENTOS', 'Linea bajo el nombre'],
+  ['telefono', '829-817-2026', 'Telefono de cotizaciones'],
+  ['instagram', '@bocadillosrt', 'Usuario de Instagram'],
+  ['rnc', '', 'RNC del negocio'],
+  ['documento', 'COTIZACIÓN / FACTURA', 'Titulo del documento'],
+  ['leyenda_fiscal', 'CON COMPROBANTE FISCAL (NCF)', 'Linea bajo el titulo'],
   ['moneda', 'RD$', 'Simbolo de la moneda'],
   ['margen_picadera', '0.20', 'Margen objetivo de picaderas'],
   ['margen_buffet', '0.50', 'Margen objetivo de buffets'],
@@ -217,7 +223,7 @@ function _responder(e, p) {
   try {
     const accion = String(p.accion || '').trim();
     if (accion === 'ping') {
-      return _json({ ok: true, datos: { servidor: 'ok', version: '3.0.0',
+      return _json({ ok: true, datos: { servidor: 'ok', version: '3.1.0',
                                         capacidades: CAPACIDADES } });
     }
     if (!accion) {
@@ -260,6 +266,7 @@ const ESCRITURAS = [
   'consumos.crear', 'consumos.borrar',
   'checklist.crear', 'checklist.marcar', 'checklist.borrar',
   'pagos.crear', 'pagos.borrar',
+  'config.guardar',
   'insumos.crear', 'insumos.actualizar', 'insumos.borrar',
   'recetas.actualizar', 'recetas.linea.guardar', 'recetas.linea.borrar',
   'catalogo.cargar'
@@ -538,6 +545,24 @@ const ACCIONES = {
   'checklist.borrar': function (p) {
     _borrar('CHECKLIST', p.id);
     return { id: p.id, borrado: true };
+  },
+
+  /* Guarda parametros del negocio (nombre, telefono, instagram...). El token
+     nunca se puede cambiar por aqui. */
+  'config.guardar': function (p) {
+    const c = p.cambios || {};
+    let n = 0;
+    Object.keys(c).forEach(function (k) {
+      if (k === 'token') { return; }
+      _setConfig(k, c[k]);
+      n++;
+    });
+    _bitacora(p, 'actualizar', 'CONFIG', '', Object.keys(c).join(', '));
+    const out = {};
+    _leer('CONFIG').forEach(function (r) {
+      if (r.clave && r.clave !== 'token') { out[r.clave] = r.valor; }
+    });
+    return { guardados: n, config: out };
   },
 
   // ---------------- edicion del catalogo ----------------

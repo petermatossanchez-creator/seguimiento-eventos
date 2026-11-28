@@ -4,11 +4,11 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '3.1.0';
+var VERSION = '3.2.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
-  cola: 'sev.cola', fecha: 'sev.sync'
+  cola: 'sev.cola', fecha: 'sev.sync', fiscal: 'sev.fiscal'
 };
 
 /* Escrituras que se pueden guardar como pendientes sin conexion: todas
@@ -1478,7 +1478,178 @@ function textoResumen() {
   return t.join('\n');
 }
 
+/* ---------- cotizacion formal en PDF ---------- */
+function _datosFiscales(id) {
+  var todos = leerLS(LS.fiscal, {});
+  return todos[id] || {};
+}
+function _guardarFiscales(id, d) {
+  var todos = leerLS(LS.fiscal, {});
+  todos[id] = d;
+  guardarLS(LS.fiscal, todos);
+}
+
+function _lineasParaPDF() {
+  var d = estado.detalle, e = d.evento;
+  var ls = (d.lineas || []).map(function (x) {
+    return {
+      descripcion: x.descripcion,
+      detalle: '',
+      cantidad: num(x.cantidad) + (x.unidad ? ' ' + x.unidad : ''),
+      precio_unitario: num(x.precio_unitario),
+      total: num(x.total)
+    };
+  });
+  if (!ls.length) {
+    var per = num(e.personas) || 1;
+    ls.push({
+      descripcion: e.descripcion || ('Servicio de ' + String(e.tipo).toLowerCase()),
+      detalle: '',
+      cantidad: num(e.personas) ? num(e.personas) + ' personas' : '1',
+      precio_unitario: num(e.precio_cotizado) / per,
+      total: num(e.precio_cotizado)
+    });
+  }
+  return ls;
+}
+
 function hojaResumen() {
+  abrirHoja('Resumen para el cliente',
+    '<p class="nota" style="margin-top:0">Elija como quiere entregarselo. ' +
+    'Ninguna de las dos opciones muestra costos ni margenes.</p>' +
+    '<button type="button" class="btn-primario" id="op-pdf" ' +
+    'style="margin-top:4px">Cotizacion formal en PDF</button>' +
+    '<button type="button" class="btn-secundario" id="op-txt">' +
+    'Solo texto para WhatsApp</button>');
+  $('#op-pdf').addEventListener('click', hojaCotizacionDatos);
+  $('#op-txt').addEventListener('click', hojaResumenTexto);
+}
+
+function hojaCotizacionDatos() {
+  var e = estado.detalle.evento;
+  var g = _datosFiscales(e.id);
+  var cfg = (estado.catalogo && estado.catalogo.config) || {};
+  var itbisGuardado = leerLS('sev.itbis', { aplica: true, pct: 18 });
+  abrirHoja('Datos de la cotización',
+    '<form id="form-cot">' +
+    '<div class="fila-2">' +
+      '<label>N.º de documento<input name="numero" value="' +
+        esc(g.numero || e.numero || '') + '"></label>' +
+      '<label>Fecha<input name="fecha" type="date" value="' +
+        esc(g.fecha || hoyISO()) + '"></label>' +
+    '</div>' +
+    '<label>Cliente<input name="cliente" value="' + esc(e.cliente) + '"></label>' +
+    '<label>RNC / Cédula del cliente<input name="rnc_cliente" ' +
+      'autocomplete="off" value="' + esc(g.rnc_cliente || '') +
+      '" placeholder="Dejar vacío para llenarlo a mano"></label>' +
+    '<label>NCF<input name="ncf" autocomplete="off" value="' +
+      esc(g.ncf || '') + '" placeholder="Dejar vacío para llenarlo a mano"></label>' +
+    '<label>Condición de pago<input name="condicion_pago" autocomplete="off" ' +
+      'value="' + esc(g.condicion_pago || '') + '" placeholder="50% de anticipo"></label>' +
+    '<label>Lugar del evento<input name="lugar" autocomplete="off" value="' +
+      esc(g.lugar || e.lugar || '') + '"></label>' +
+    '<label class="check"><input type="checkbox" name="itbis"' +
+      (itbisGuardado.aplica ? ' checked' : '') +
+      '><span>Agregar ITBIS</span></label>' +
+    '<label>Porcentaje de ITBIS<input name="itbis_pct" type="number" ' +
+      'step="any" min="0" max="100" inputmode="decimal" value="' +
+      num(itbisGuardado.pct || 18) + '"></label>' +
+    '<p class="nota">Los conceptos salen de las líneas de la pestaña ' +
+      '<strong>Cotizado</strong>. Si no hay lineas, se emite una sola con la ' +
+      'descripcion del evento.</p>' +
+    '<button type="submit" class="btn-primario">Ver la cotización</button>' +
+    '</form>');
+  $('#form-cot').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target), g2 = {};
+    fd.forEach(function (v, k) { g2[k] = typeof v === 'string' ? v.trim() : v; });
+    g2.itbis = !!ev.target.itbis.checked;
+    _guardarFiscales(e.id, g2);
+    guardarLS('sev.itbis', { aplica: g2.itbis, pct: num(g2.itbis_pct) });
+
+    var lineas = _lineasParaPDF();
+    var sub = lineas.reduce(function (a, x) { return a + num(x.total); }, 0);
+    var pct = g2.itbis ? num(g2.itbis_pct) : 0;
+    var imp = Math.round(sub * pct) / 100;
+    var datos = {
+      negocio: cfg.negocio || 'Bocadillos Rich Taste',
+      subtitulo: cfg.subtitulo || 'CATERING - PICADERAS - BUFFET - EVENTOS',
+      documento: cfg.documento || 'COTIZACIÓN / FACTURA',
+      leyenda_fiscal: cfg.leyenda_fiscal || 'CON COMPROBANTE FISCAL (NCF)',
+      telefono: cfg.telefono || '', instagram: cfg.instagram || '',
+      numero: g2.numero, fecha: g2.fecha, cliente: g2.cliente,
+      rnc_cliente: g2.rnc_cliente, ncf: g2.ncf,
+      condicion_pago: g2.condicion_pago, lugar: g2.lugar,
+      lineas: lineas, subtotal: sub, itbis_pct: pct, itbis: imp,
+      descuento: 0, total: sub + imp
+    };
+    var btn = $('button[type=submit]', ev.target);
+    btn.disabled = true; btn.textContent = 'Generando...';
+    PDF.preparar(datos).then(function (doc) {
+      hojaCotizacionPreview(doc, datos);
+    }).catch(function (err) {
+      btn.disabled = false; btn.textContent = 'Ver la cotización';
+      aviso('No se pudo generar el PDF: ' + err.message, 'mal');
+    });
+  });
+}
+
+function hojaCotizacionPreview(doc, datos) {
+  var nombre = 'Cotizacion_' + String(datos.numero).replace(/[^\w-]+/g, '_') +
+               '_' + String(datos.cliente).replace(/[^\w]+/g, '-').substring(0, 28) +
+               '.pdf';
+  var blob = doc.output('blob');
+  var url = URL.createObjectURL(blob);
+  abrirHoja('Vista previa',
+    '<p class="nota" style="margin-top:0">Revise que todo este correcto antes ' +
+    'de enviarla. Total: <strong>RD$ ' + PDF.miles(datos.total) + '</strong></p>' +
+    '<iframe id="pdf-vista" src="' + url + '" ' +
+    'style="width:100%;height:58vh;border:1px solid var(--linea);' +
+    'border-radius:12px;background:#fff"></iframe>' +
+    '<div class="fila-2" style="margin-top:12px">' +
+      '<button type="button" class="btn-secundario" id="pdf-volver" ' +
+      'style="margin:0">Corregir datos</button>' +
+      '<button type="button" class="btn-secundario" id="pdf-bajar" ' +
+      'style="margin:0">Descargar</button>' +
+    '</div>' +
+    '<button type="button" class="btn-primario" id="pdf-enviar">Enviar al cliente</button>' +
+    '<p class="nota">Enviar abre el menu de compartir del telefono con el PDF ' +
+    'adjunto, para que lo mande por WhatsApp, correo o donde quiera.</p>');
+
+  $('#pdf-volver').addEventListener('click', function () {
+    URL.revokeObjectURL(url);
+    hojaCotizacionDatos();
+  });
+  $('#pdf-bajar').addEventListener('click', function () {
+    doc.save(nombre);
+    aviso('PDF descargado.', 'bien');
+  });
+  $('#pdf-enviar').addEventListener('click', function () {
+    var archivo = null;
+    try {
+      archivo = new File([blob], nombre, { type: 'application/pdf' });
+    } catch (e) { archivo = null; }
+    var texto = 'Cotización ' + datos.numero + ' - ' + datos.negocio +
+                '. Total: RD$ ' + PDF.miles(datos.total) + '.';
+    if (archivo && navigator.canShare && navigator.canShare({ files: [archivo] })
+        && navigator.share) {
+      navigator.share({ files: [archivo], title: 'Cotización ' + datos.numero,
+                        text: texto })
+        .then(function () { aviso('Cotización enviada.', 'bien'); })
+        .catch(function (err) {
+          if (err && err.name === 'AbortError') { return; }
+          doc.save(nombre);
+          aviso('No se pudo compartir; se descargó el PDF.', '');
+        });
+      return;
+    }
+    doc.save(nombre);
+    aviso('Este navegador no permite compartir archivos: se descargó el PDF ' +
+          'para que lo adjunte usted.', '');
+  });
+}
+
+function hojaResumenTexto() {
   var txt = textoResumen();
   abrirHoja('Resumen para el cliente',
     '<p class="nota" style="margin-top:0">Este texto no incluye costos internos ' +

@@ -8,9 +8,11 @@
  *   - Llamadas al servidor de Apps Script: nunca se guardan, siempre van a la
  *     red, porque son datos que cambian a cada momento.
  */
-var CACHE = 'seguimiento-eventos-3.1.0';
+var CACHE = 'seguimiento-eventos-3.2.0';
 var ARMAZON = [
-  './', './index.html', './estilos.css?v=3.1.0', './app.js?v=3.1.0', './config.js?v=3.1.0',
+  './', './index.html', './estilos.css?v=3.2.0', './app.js?v=3.2.0', './config.js?v=3.2.0',
+  './cotizacion.js?v=3.2.0', './vendor/jspdf.umd.min.js?v=3.2.0',
+  './marca/logo.jpg', './marca/sello.jpg',
   './manifest.json',
   './iconos/icono-192.png', './iconos/icono-512.png',
   './iconos/icono-180.png', './iconos/icono-maskable-512.png'
