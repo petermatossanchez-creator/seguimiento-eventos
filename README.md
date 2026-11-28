@@ -28,3 +28,4 @@ la app, y se guardan únicamente en ese dispositivo.
 | `manifest.json` | Lo que permite instalarla como app. |
 | `sw.js` | Guarda la app en el teléfono para que abra sin señal. |
 | `iconos/` | Iconos de la pantalla de inicio. |
+Publicado
