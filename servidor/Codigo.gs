@@ -593,7 +593,7 @@ const ACCIONES = {
                       'para borrarlo de todas.');
     }
     if (usos.length) { _borrarLineasPor('cod_insumo', cod); }
-    _hoja('CAT_INSUMOS').deleteRow(fila);
+    _borrarFilaSegura(_hoja('CAT_INSUMOS'), fila);
     const r = _recalcularCatalogo();
     _bitacora(p, 'borrar', 'INSUMO', cod, usos.length + ' linea(s) afectadas');
     return r;
@@ -651,7 +651,7 @@ const ACCIONES = {
   'recetas.linea.borrar': function (p) {
     const fila = _filaLinea(String(p.cod_receta || ''), String(p.cod_insumo || ''));
     if (fila < 0) { throw new Error('Esa linea no existe en la receta.'); }
-    _hoja('CAT_RECETA_DET').deleteRow(fila);
+    _borrarFilaSegura(_hoja('CAT_RECETA_DET'), fila);
     const r = _recalcularCatalogo();
     _bitacora(p, 'borrar', 'RECETA_LINEA', p.cod_receta + '/' + p.cod_insumo, '');
     return r;
@@ -844,10 +844,37 @@ function _agregarVarias(nombre, objs) {
    .setValues(filas);
 }
 
+/* Reescribe una tabla SIN borrar filas: Google Sheets no deja eliminar todas
+   las filas no inmovilizadas de una hoja, y al repetir el recalculo la hoja
+   quedaba justo con las filas de datos y fallaba. Se limpia y se vuelve a
+   escribir, agregando filas solo si hacen falta. */
 function _reemplazar(nombre, objs) {
   const h = _hoja(nombre);
-  if (h.getLastRow() > 1) { h.deleteRows(2, h.getLastRow() - 1); }
-  _agregarVarias(nombre, objs);
+  const ncols = ESQUEMA[nombre].length;
+  const ultima = h.getLastRow();
+  if (ultima > 1) {
+    h.getRange(2, 1, ultima - 1, ncols).clearContent();
+  }
+  if (!objs.length) { return; }
+  const necesarias = objs.length + 1;
+  if (h.getMaxRows() < necesarias) {
+    h.insertRowsAfter(h.getMaxRows(), necesarias - h.getMaxRows());
+  }
+  const filas = objs.map(function (o) { return _fila(nombre, o); });
+  h.getRange(2, 1, filas.length, ncols).setValues(filas);
+}
+
+/* Borra una fila, salvo que sea la unica que queda: en ese caso la vacia. */
+function _borrarFilaSegura(h, fila) {
+  if (h.getMaxRows() <= 2) {
+    h.getRange(fila, 1, 1, ESQUEMA_COLS(h.getName())).clearContent();
+  } else {
+    h.deleteRow(fila);
+  }
+}
+
+function ESQUEMA_COLS(nombre) {
+  return (ESQUEMA[nombre] || []).length || 1;
 }
 
 function _indiceFila(nombre, id) {
@@ -879,7 +906,7 @@ function _actualizar(nombre, id, cambios) {
 function _borrar(nombre, id) {
   const fila = _indiceFila(nombre, id);
   if (fila < 0) { throw new Error('Registro no encontrado en ' + nombre + ': ' + id); }
-  _hoja(nombre).deleteRow(fila);
+  _borrarFilaSegura(_hoja(nombre), fila);
 }
 
 function _borrarPorEvento(nombre, eventoId) {
@@ -889,7 +916,7 @@ function _borrarPorEvento(nombre, eventoId) {
   if (col <= 0) { return; }
   const vals = h.getRange(2, col, h.getLastRow() - 1, 1).getValues();
   for (let i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][0]) === String(eventoId)) { h.deleteRow(i + 2); }
+    if (String(vals[i][0]) === String(eventoId)) { _borrarFilaSegura(h, i + 2); }
   }
 }
 
@@ -924,7 +951,7 @@ function _borrarLineasPor(columna, valor) {
   const c = ESQUEMA.CAT_RECETA_DET.indexOf(columna) + 1;
   const vals = h.getRange(2, c, h.getLastRow() - 1, 1).getValues();
   for (let i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][0]).trim() === String(valor).trim()) { h.deleteRow(i + 2); }
+    if (String(vals[i][0]).trim() === String(valor).trim()) { _borrarFilaSegura(h, i + 2); }
   }
 }
 
