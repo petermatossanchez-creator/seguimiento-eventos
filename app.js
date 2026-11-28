@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '1.0.0';
+var VERSION = '2.0.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -15,15 +15,76 @@ var LS = {
    apuntan a un registro que ya existe en el servidor. Crear o borrar un
    evento siempre exige conexion, para no generar identificadores locales
    que despues no cuadren con la hoja. */
-var ENCOLABLES = ['checklist.marcar', 'checklist.crear', 'consumos.crear',
-                  'consumos.borrar', 'eventos.estado', 'eventos.actualizar'];
+var ENCOLABLES = ['checklist.marcar', 'checklist.crear', 'checklist.borrar',
+                  'consumos.crear', 'consumos.borrar', 'eventos.estado',
+                  'eventos.actualizar', 'pagos.crear', 'pagos.borrar',
+                  'lineas.crear', 'lineas.borrar'];
 
 var estado = {
   url: '', token: '', usuario: '', demo: false,
   catalogo: null, eventos: [], cola: [], sync: '',
   vista: 'panel', detalle: null, tab: 'checklist',
-  filtro: '', buscar: '', catTab: 'recetas', cargando: false
+  filtro: '', buscar: '', catTab: 'recetas', cargando: false,
+  nuevasLineas: []
 };
+
+/* El servidor avisa qué sabe hacer. Así la app no se rompe si la hoja todavía
+   tiene una versión anterior del código de Apps Script. */
+function puede(c) {
+  var caps = (estado.catalogo && estado.catalogo.capacidades) || [];
+  return caps.indexOf(c) >= 0;
+}
+
+/* Los clientes no son una tabla aparte: se deducen del historial de eventos.
+   Una sola fuente de verdad, cero sincronización que se pueda desfasar. */
+function clientes() {
+  var m = {};
+  estado.eventos.forEach(function (e) {
+    var n = String(e.cliente || '').trim();
+    if (!n) { return; }
+    var k = n.toLowerCase();
+    if (!m[k]) {
+      m[k] = { nombre: n, contacto: '', lugar: '', eventos: 0,
+               facturado: 0, pagado: 0, ultima: '' };
+    }
+    var c = m[k];
+    c.eventos++;
+    c.facturado += num(e.precio_cotizado);
+    c.pagado += num(e.pagado);
+    if (e.contacto) { c.contacto = e.contacto; }
+    if (e.lugar) { c.lugar = e.lugar; }
+    if (String(e.fecha_evento) > c.ultima) { c.ultima = String(e.fecha_evento); }
+  });
+  return Object.keys(m).map(function (k) { return m[k]; })
+    .sort(function (a, b) { return String(b.ultima).localeCompare(String(a.ultima)); });
+}
+
+/* Filtros rápidos de agenda, lo que de verdad se mira a diario. */
+var RAPIDOS = [
+  { k: '', t: 'Todos' },
+  { k: '@hoy', t: 'Hoy' },
+  { k: '@semana', t: 'Próximos 7 días' },
+  { k: '@activos', t: 'En curso' },
+  { k: '@cobrar', t: 'Por cobrar' }
+];
+
+function pasaFiltro(e, f) {
+  if (!f) { return true; }
+  if (f.charAt(0) !== '@') { return e.estado === f; }
+  var d = diasDesdeHoy(e.fecha_evento);
+  if (f === '@hoy') { return d === 0 && e.estado !== 'Cancelado'; }
+  if (f === '@semana') {
+    return d !== null && d >= 0 && d <= 7 && e.estado !== 'Cancelado';
+  }
+  if (f === '@activos') {
+    return ['Confirmado', 'En produccion', 'Montado'].indexOf(e.estado) >= 0;
+  }
+  if (f === '@cobrar') {
+    return e.estado !== 'Cancelado' && num(e.precio_cotizado) > 0 &&
+           num(e.pagado) + 0.01 < num(e.precio_cotizado);
+  }
+  return true;
+}
 
 /* ---------------------------------------------------------------- utiles */
 function $(s, r) { return (r || document).querySelector(s); }
@@ -276,6 +337,10 @@ function kpisDe(eventos) {
     margenC: precio > 0 ? (precio - costoC) / precio : null,
     margenR: pCer > 0 ? (pCer - cReal) / pCer : null,
     cerrados: cerrados.length,
+    pagado: vivos.reduce(suma(0, 'pagado'), 0),
+    porCobrar: vivos.reduce(suma(0, 'precio_cotizado'), 0) -
+               vivos.reduce(suma(0, 'pagado'), 0),
+    conSaldo: vivos.filter(function (e) { return e.alerta_saldo; }).length,
     desvios: vivos.filter(function (e) { return e.alerta_desvio; }).length,
     sinConsumos: vivos.filter(function (e) { return e.alerta_sin_consumos; }).length
   };
@@ -294,7 +359,12 @@ function pintarPanel() {
                malMargen ? 'malo' : (k.margenR !== null ? 'bueno' : '')),
     tarjetaKpi('Eventos con desvío', k.desvios, 'Costo real sobre lo cotizado',
                k.desvios ? 'malo' : 'bueno')
-  ].join('');
+  ].concat(puede('pagos') ? [
+    tarjetaKpi('Cobrado', dinero0(k.pagado), 'Pagos registrados', 'bueno'),
+    tarjetaKpi('Por cobrar', dinero0(k.porCobrar),
+               k.conSaldo + ' evento(s) ya servidos con saldo',
+               k.porCobrar > 0 ? 'malo' : 'bueno')
+  ] : []).join('');
 
   var prox = estado.eventos.filter(function (e) {
     var d = diasDesdeHoy(e.fecha_evento);
@@ -374,19 +444,29 @@ function itemEvento(e) {
     '</div></button>';
 }
 
+function pintarClientes() {
+  var dl = $('#lista-clientes');
+  if (!dl) { return; }
+  dl.innerHTML = clientes().map(function (c) {
+    return '<option value="' + esc(c.nombre) + '"></option>';
+  }).join('');
+}
+
 function pintarEventos() {
+  pintarClientes();
   var ESTADOS = (estado.catalogo && estado.catalogo.estados) ||
     ['Cotizado', 'Confirmado', 'En produccion', 'Montado', 'Entregado', 'Cobrado', 'Cancelado'];
-  $('#filtros').innerHTML = ['<button class="pastilla' + (estado.filtro ? '' : ' activa') +
-      '" data-f="">Todos</button>']
-    .concat(ESTADOS.map(function (s) {
+  $('#filtros').innerHTML = RAPIDOS.map(function (r) {
+      return '<button class="pastilla' + (estado.filtro === r.k ? ' activa' : '') +
+             '" data-f="' + esc(r.k) + '">' + esc(r.t) + '</button>';
+    }).concat(ESTADOS.map(function (s) {
       return '<button class="pastilla' + (estado.filtro === s ? ' activa' : '') +
              '" data-f="' + esc(s) + '">' + esc(s) + '</button>';
     })).join('');
 
   var q = estado.buscar.toLowerCase();
   var lista = estado.eventos.filter(function (e) {
-    if (estado.filtro && e.estado !== estado.filtro) { return false; }
+    if (!pasaFiltro(e, estado.filtro)) { return false; }
     if (!q) { return true; }
     return (String(e.cliente) + ' ' + String(e.numero) + ' ' + String(e.lugar) + ' ' +
             String(e.descripcion)).toLowerCase().indexOf(q) >= 0;
@@ -480,7 +560,15 @@ function pintarDetalle() {
     '<select id="sel-estado">' + ESTADOS.map(function (s) {
       return '<option value="' + esc(s) + '"' + (s === e.estado ? ' selected' : '') +
              '>' + esc(s) + '</option>';
-    }).join('') + '</select></div>';
+    }).join('') + '</select>' +
+    '<div style="display:flex;gap:8px;margin-top:9px">' +
+      '<button type="button" id="btn-editar-evento" class="btn-chico" ' +
+        'style="flex:1;background:rgba(255,255,255,.17);color:#fff;border:0">' +
+        'Editar datos</button>' +
+      '<button type="button" id="btn-resumen" class="btn-chico" ' +
+        'style="flex:1;background:rgba(255,255,255,.17);color:#fff;border:0">' +
+        'Resumen para el cliente</button>' +
+    '</div></div>';
 
   var cR = num(e.costo_real), cC = num(e.costo_cotizado), p = num(e.precio_cotizado);
   var cerrado = ['Entregado', 'Cobrado'].indexOf(e.estado) >= 0;
@@ -506,9 +594,19 @@ function pintarDetalle() {
     fin(provisional ? 'Margen provisional' : 'Margen real',
         cR ? pct(e.margen_real) : '—',
         margenMalo ? 'malo' : (cR && cerrado ? 'bueno' : '')) +
+    (puede('pagos')
+      ? fin('Cobrado', num(e.pagado) ? dinero0(e.pagado) : '\u2014',
+            num(e.pagado) >= p && p > 0 ? 'bueno' : '') +
+        fin('Saldo pendiente', p > 0 ? dinero0(num(e.saldo)) : '\u2014',
+            num(e.saldo) > 0.01 && p > 0 ? 'malo' : 'bueno')
+      : '') +
     fin('Avance del checklist', num(e.tareas_hechas) + ' de ' + num(e.tareas_total) +
         ' (' + Math.round(num(e.avance) * 100) + '%)', '', true) +
     '</div>' +
+    (e.alerta_saldo
+      ? linea('grave', 'El evento esta ' + e.estado.toLowerCase() + ' y todavia ' +
+              'queda un saldo de ' + dinero0(num(e.saldo)) + ' por cobrar.')
+      : '') +
     (provisional && cR > 0
       ? linea('', 'Margen provisional: solo cuenta los ' + num(e.consumos_registrados) +
               ' consumo(s) ya registrados. Será el margen real cuando el evento ' +
@@ -522,9 +620,16 @@ function pintarDetalle() {
       ? linea('grave', 'El costo real ya supera lo cotizado en ' + dinero0(cR - cC) + '.')
       : '');
 
-  $$('#detalle-pestanas .pastilla').forEach(function (b) {
-    b.classList.toggle('activa', b.dataset.tab === estado.tab);
-  });
+  var pest = [['checklist', 'Checklist'], ['consumos', 'Consumos'],
+              ['cotizado', 'Cotizado']];
+  if (puede('pagos')) { pest.push(['pagos', 'Pagos']); }
+  var hay = false;
+  pest.forEach(function (x) { if (x[0] === estado.tab) { hay = true; } });
+  if (!hay) { estado.tab = 'checklist'; }
+  $('#detalle-pestanas').innerHTML = pest.map(function (x) {
+    return '<button class="pastilla' + (estado.tab === x[0] ? ' activa' : '') +
+           '" data-tab="' + x[0] + '">' + x[1] + '</button>';
+  }).join('');
   pintarPestana();
 }
 
@@ -572,21 +677,66 @@ function pintarPestana() {
       }).join('') : '<p class="vacio">Todavía no hay consumos. Sin ellos no se puede ' +
                     'calcular el margen real de este evento.</p>') + '</div>';
 
-  } else {
+  } else if (estado.tab === 'cotizado') {
     var l = d.lineas || [];
     var t2 = l.reduce(function (a, x) { return a + num(x.total); }, 0);
-    cuerpo.innerHTML = '<p class="nota" style="margin-bottom:9px">Lo que se le cotizó al ' +
-      'cliente. Viene del Excel y no se modifica desde la app.</p>' +
+    cuerpo.innerHTML =
+      (puede('lineas')
+        ? '<button class="btn-primario" id="btn-nueva-linea" style="margin-top:0">' +
+          'Agregar linea a la cotizacion</button>'
+        : '') +
+      '<p class="nota" style="margin:9px 0">Lo que se le cotizo al cliente. ' +
+      'Estas lineas son las que aparecen en el resumen que le envia.</p>' +
       '<div class="lista">' + (l.length ? l.map(function (x) {
         return '<div class="reng"><div class="cuerpo">' +
           '<div class="t">' + esc(x.descripcion) + '</div>' +
           '<div class="s">' + num(x.cantidad) + ' ' + esc(x.unidad || '') +
-            ' × ' + dinero(x.precio_unitario) +
-            (x.cod_receta ? ' · ' + esc(x.cod_receta) : '') + '</div></div>' +
-          '<div class="m">' + dinero(x.total) + '</div></div>';
-      }).join('') : '<p class="vacio">No se registraron las líneas de la cotización.</p>') +
+            ' x ' + dinero(x.precio_unitario) +
+            (x.cod_receta ? ' - ' + esc(x.cod_receta) : '') + '</div></div>' +
+          '<div class="m">' + dinero(x.total) + '</div>' +
+          (puede('lineas')
+            ? '<button class="x" data-borrar-linea="' + esc(x.id) +
+              '" aria-label="Borrar">&#10005;</button>' : '') +
+          '</div>';
+      }).join('') : '<p class="vacio">Esta cotizacion no tiene lineas de detalle.</p>') +
       '</div>' + (l.length ? '<div class="total-linea" style="margin-top:11px">' +
-        '<span>Total cotizado al cliente</span><span>' + dinero(t2) + '</span></div>' : '');
+        '<span>Total de las lineas</span><span>' + dinero(t2) + '</span></div>' +
+        (Math.abs(t2 - num(d.evento.precio_cotizado)) > 0.5
+          ? linea('', 'Las lineas suman ' + dinero0(t2) + ' y el precio cotizado ' +
+                  'del evento es ' + dinero0(num(d.evento.precio_cotizado)) +
+                  '. Revise cual de los dos esta desactualizado.')
+          : '') : '');
+
+  } else if (estado.tab === 'pagos') {
+    var pg = d.pagos || [];
+    var pagado = pg.reduce(function (a, x) { return a + num(x.monto); }, 0);
+    var precio = num(d.evento.precio_cotizado);
+    var saldo = precio - pagado;
+    cuerpo.innerHTML =
+      '<button class="btn-primario" id="btn-nuevo-pago" style="margin-top:0">' +
+      'Registrar un pago</button>' +
+      '<div class="finanzas" style="margin:11px 0">' +
+        fin('Precio cotizado', dinero0(precio)) +
+        fin('Cobrado', dinero0(pagado), pagado >= precio && precio > 0 ? 'bueno' : '') +
+        fin('Saldo pendiente', dinero0(saldo),
+            saldo > 0.01 ? 'malo' : 'bueno', true) +
+      '</div>' +
+      (precio > 0
+        ? '<div style="display:flex;align-items:center;gap:9px;margin-bottom:11px">' +
+          '<span class="barra"><i style="width:' +
+          Math.min(100, Math.round(pagado / precio * 100)) + '%"></i></span>' +
+          '<span class="mini">' + Math.round(pagado / precio * 100) +
+          '% cobrado</span></div>'
+        : '') +
+      '<div class="lista">' + (pg.length ? pg.map(function (x) {
+        return '<div class="reng"><div class="cuerpo">' +
+          '<div class="t">' + dinero(x.monto) + ' - ' + esc(x.metodo) + '</div>' +
+          '<div class="s">' + esc(fecha(x.fecha)) +
+            (x.nota ? ' - ' + esc(x.nota) : '') +
+            (x.registrado_por ? ' - ' + esc(x.registrado_por) : '') + '</div></div>' +
+          '<button class="x" data-borrar-pago="' + esc(x.id) +
+          '" aria-label="Borrar">&#10005;</button></div>';
+      }).join('') : '<p class="vacio">Sin pagos registrados todavia.</p>') + '</div>';
   }
 }
 
@@ -704,6 +854,310 @@ function hojaTarea() {
   });
 }
 
+/* ---------- editar los datos del evento ---------- */
+function hojaEditarEvento() {
+  var e = estado.detalle.evento;
+  var campo = function (n, et, tipo, val, extra) {
+    return '<label>' + et + '<input name="' + n + '" type="' + tipo + '" ' +
+      (extra || '') + ' value="' + esc(val === undefined || val === null ? '' : val) +
+      '"></label>';
+  };
+  abrirHoja('Editar datos del evento',
+    '<form id="form-editar">' +
+    campo('cliente', 'Cliente', 'text', e.cliente) +
+    campo('contacto', 'Teléfono / contacto', 'tel', e.contacto) +
+    '<label>Tipo de servicio<select name="tipo">' +
+      ['PICADERA', 'BUFFET', 'MIXTO'].map(function (t) {
+        return '<option' + (t === e.tipo ? ' selected' : '') + '>' + t + '</option>';
+      }).join('') + '</select></label>' +
+    '<div class="fila-2">' +
+      campo('fecha_evento', 'Fecha', 'date', String(e.fecha_evento || '').substring(0, 10)) +
+      campo('hora', 'Hora', 'text', e.hora) +
+    '</div>' +
+    campo('lugar', 'Lugar', 'text', e.lugar) +
+    campo('personas', 'Personas / unidades', 'number', num(e.personas),
+          'min="0" step="any" inputmode="numeric"') +
+    '<div class="fila-2">' +
+      campo('costo_cotizado', 'Costo cotizado', 'number', num(e.costo_cotizado),
+            'min="0" step="any" inputmode="decimal"') +
+      campo('precio_cotizado', 'Precio cotizado', 'number', num(e.precio_cotizado),
+            'min="0" step="any" inputmode="decimal"') +
+    '</div>' +
+    '<label>Descripción<textarea name="descripcion" rows="2">' +
+      esc(e.descripcion || '') + '</textarea></label>' +
+    '<label>Notas internas<textarea name="notas" rows="2">' +
+      esc(e.notas || '') + '</textarea></label>' +
+    '<button type="submit" class="btn-primario">Guardar cambios</button></form>');
+
+  $('#form-editar').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target), cambios = {};
+    fd.forEach(function (v, k) { cambios[k] = typeof v === 'string' ? v.trim() : v; });
+    if (!cambios.cliente || !cambios.fecha_evento) {
+      aviso('El cliente y la fecha no pueden quedar vacíos.', 'mal'); return;
+    }
+    var btn = $('button[type=submit]', ev.target);
+    btn.disabled = true; btn.textContent = 'Guardando…';
+    escribir('eventos.actualizar', { id: e.id, cambios: cambios }, 'Editar evento')
+      .then(function () {
+        cerrarHoja(); aviso('Datos actualizados.', 'bien');
+        return refrescarDetalle();
+      })
+      .catch(function (err) {
+        if (err.pendiente) {
+          Object.keys(cambios).forEach(function (k) { e[k] = cambios[k]; });
+          cerrarHoja(); recalcularLocal(); pintarDetalle();
+          aviso('Sin conexión: los cambios quedaron pendientes.');
+          return;
+        }
+        btn.disabled = false; btn.textContent = 'Guardar cambios';
+        aviso(err.message, 'mal');
+      });
+  });
+}
+
+/* ---------- linea de cotizacion (sirve para un evento o para uno nuevo) ---------- */
+function hojaLinea(modo) {
+  var recs = (estado.catalogo && estado.catalogo.recetas) || [];
+  abrirHoja('Agregar línea a la cotización',
+    '<form id="form-linea">' +
+    '<label>Tomar del recetario<select name="cod">' +
+      '<option value="">— escribir a mano —</option>' +
+      recs.map(function (r) {
+        return '<option value="' + esc(r.cod) + '">' + esc(r.nombre) + ' (' +
+               dinero(r.precio_sugerido) + ' / ' + esc(r.unidad_rendimiento) +
+               ')</option>';
+      }).join('') + '</select></label>' +
+    '<label>Descripción<input name="descripcion" autocomplete="off" ' +
+      'placeholder="Lo que verá el cliente"></label>' +
+    '<div class="fila-2">' +
+      '<label>Cantidad<input name="cantidad" type="number" step="any" min="0" ' +
+        'inputmode="decimal" value="1"></label>' +
+      '<label>Unidad<input name="unidad" autocomplete="off" ' +
+        'placeholder="Porciones"></label>' +
+    '</div>' +
+    '<div class="fila-2">' +
+      '<label>Precio de venta unitario<input name="precio_unitario" type="number" ' +
+        'step="any" min="0" inputmode="decimal" placeholder="0.00"></label>' +
+      '<label>Costo unitario<input name="costo_unitario" type="number" ' +
+        'step="any" min="0" inputmode="decimal" placeholder="0.00"></label>' +
+    '</div>' +
+    '<p class="margen-previo" id="linea-total">Total: RD$0.00</p>' +
+    '<button type="submit" class="btn-primario">Agregar</button></form>');
+
+  var f = $('#form-linea');
+  function recalc() {
+    var c = num(f.cantidad.value);
+    var pv = c * num(f.precio_unitario.value);
+    var co = c * num(f.costo_unitario.value);
+    var m = pv > 0 ? (pv - co) / pv : 0;
+    var el = $('#linea-total');
+    el.textContent = 'Venta: ' + dinero(pv) + '   ·   Costo: ' + dinero(co) +
+                     '   ·   Margen: ' + pct(m);
+    el.className = 'margen-previo' + (pv > 0 && m < 0.1 ? ' malo' : '');
+  }
+  ['cantidad', 'precio_unitario', 'costo_unitario'].forEach(function (n) {
+    f[n].addEventListener('input', recalc);
+  });
+  f.cod.addEventListener('change', function () {
+    var r = recs.filter(function (x) { return x.cod === f.cod.value; })[0];
+    if (!r) { return; }
+    f.descripcion.value = r.nombre;
+    f.unidad.value = r.unidad_rendimiento || '';
+    f.precio_unitario.value = r.precio_sugerido;
+    f.costo_unitario.value = r.costo_unitario;
+    recalc();
+  });
+
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var cant = num(f.cantidad.value), pu = num(f.precio_unitario.value);
+    var desc = f.descripcion.value.trim() || f.cod.value;
+    if (!desc) { aviso('Escriba una descripción.', 'mal'); return; }
+    if (cant <= 0 || pu <= 0) { aviso('Cantidad y precio deben ser mayores que cero.', 'mal'); return; }
+    var l = {
+      cod_receta: f.cod.value, descripcion: desc, cantidad: cant,
+      unidad: f.unidad.value.trim(), precio_unitario: pu, total: cant * pu,
+      costo_unitario: num(f.costo_unitario.value)
+    };
+    if (modo === 'nuevo') {
+      estado.nuevasLineas.push(l);
+      cerrarHoja(); pintarNuevasLineas();
+      aviso('Línea agregada.', 'bien');
+      return;
+    }
+    l.evento_id = estado.detalle.evento.id;
+    var btn = $('button[type=submit]', f);
+    btn.disabled = true; btn.textContent = 'Agregando…';
+    escribir('lineas.crear', { linea: l }, 'Línea: ' + desc)
+      .then(function () {
+        cerrarHoja(); aviso('Línea agregada.', 'bien');
+        return refrescarDetalle();
+      })
+      .catch(function (err) {
+        if (err.pendiente) {
+          cerrarHoja(); aviso('Sin conexión: la línea quedó pendiente.');
+          return;
+        }
+        btn.disabled = false; btn.textContent = 'Agregar';
+        aviso(err.message, 'mal');
+      });
+  });
+}
+
+/* ---------- registrar un pago ---------- */
+function hojaPago() {
+  var e = estado.detalle.evento;
+  var metodos = (estado.catalogo && estado.catalogo.metodos_pago) ||
+                ['Efectivo', 'Transferencia', 'Tarjeta', 'Cheque', 'Otro'];
+  var saldo = num(e.saldo);
+  abrirHoja('Registrar un pago',
+    '<form id="form-pago">' +
+    '<p class="nota" style="margin-top:0">Saldo pendiente: <strong>' +
+      dinero(saldo) + '</strong></p>' +
+    '<label>Monto recibido<input name="monto" type="number" step="any" min="0" ' +
+      'inputmode="decimal" value="' + (saldo > 0 ? saldo : '') + '"></label>' +
+    '<div class="fila-2">' +
+      '<label>Fecha<input name="fecha" type="date" value="' + hoyISO() + '"></label>' +
+      '<label>Método<select name="metodo">' +
+        metodos.map(function (m) { return '<option>' + esc(m) + '</option>'; }).join('') +
+      '</select></label>' +
+    '</div>' +
+    '<label>Nota<input name="nota" autocomplete="off" ' +
+      'placeholder="Anticipo, saldo final, número de transferencia…"></label>' +
+    '<div class="fila-2" style="margin-top:12px">' +
+      '<button type="button" class="btn-secundario" id="pago-mitad" ' +
+        'style="margin:0">50% de anticipo</button>' +
+      '<button type="button" class="btn-secundario" id="pago-todo" ' +
+        'style="margin:0">Saldo completo</button>' +
+    '</div>' +
+    '<button type="submit" class="btn-primario">Guardar pago</button></form>');
+
+  var f = $('#form-pago');
+  $('#pago-mitad').addEventListener('click', function () {
+    f.monto.value = Math.round(num(e.precio_cotizado) * 50) / 100;
+  });
+  $('#pago-todo').addEventListener('click', function () { f.monto.value = saldo; });
+
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var monto = num(f.monto.value);
+    if (monto <= 0) { aviso('El monto debe ser mayor que cero.', 'mal'); return; }
+    if (monto > saldo + 0.01 && saldo > 0 &&
+        !confirm('El monto (' + dinero(monto) + ') supera el saldo pendiente (' +
+                 dinero(saldo) + ').\n\n¿Lo registro de todas formas?')) { return; }
+    var pago = {
+      evento_id: e.id, monto: monto, fecha: f.fecha.value || hoyISO(),
+      metodo: f.metodo.value, nota: f.nota.value.trim()
+    };
+    var btn = $('button[type=submit]', f);
+    btn.disabled = true; btn.textContent = 'Guardando…';
+    escribir('pagos.crear', { pago: pago }, 'Pago: ' + monto)
+      .then(function () {
+        cerrarHoja(); aviso('Pago registrado.', 'bien');
+        return refrescarDetalle();
+      })
+      .catch(function (err) {
+        if (err.pendiente) {
+          estado.detalle.pagos = estado.detalle.pagos || [];
+          estado.detalle.pagos.unshift(JSON.parse(JSON.stringify(pago)));
+          cerrarHoja(); recalcularLocal(); pintarDetalle();
+          aviso('Sin conexión: el pago quedó pendiente de envío.');
+          return;
+        }
+        btn.disabled = false; btn.textContent = 'Guardar pago';
+        aviso(err.message, 'mal');
+      });
+  });
+}
+
+/* ---------- resumen en texto para enviarle al cliente ---------- */
+function textoResumen() {
+  var d = estado.detalle, e = d.evento;
+  var neg = (estado.catalogo && estado.catalogo.config &&
+             estado.catalogo.config.negocio) || 'Nuestro servicio';
+  var t = [];
+  t.push(neg.toUpperCase());
+  t.push('Cotización ' + (e.numero || ''));
+  t.push('');
+  t.push('Cliente: ' + e.cliente);
+  t.push('Fecha del servicio: ' + fecha(e.fecha_evento) + (e.hora ? ' - ' + e.hora : ''));
+  if (num(e.personas)) { t.push('Personas: ' + num(e.personas)); }
+  if (e.lugar) { t.push('Lugar: ' + e.lugar); }
+  if (e.descripcion) { t.push('Servicio: ' + e.descripcion); }
+  var l = d.lineas || [];
+  if (l.length) {
+    t.push('');
+    t.push('DETALLE');
+    l.forEach(function (x) {
+      t.push('- ' + x.descripcion + ': ' + num(x.cantidad) + ' ' +
+             (x.unidad || '') + ' x ' + dinero(x.precio_unitario) +
+             ' = ' + dinero(x.total));
+    });
+  }
+  t.push('');
+  t.push('TOTAL: ' + dinero(num(e.precio_cotizado)));
+  if (puede('pagos') && num(e.pagado) > 0) {
+    t.push('Abonado: ' + dinero(num(e.pagado)));
+    t.push('Saldo pendiente: ' + dinero(num(e.saldo)));
+  }
+  var cfg = (estado.catalogo && estado.catalogo.config) || {};
+  if (cfg.telefono) { t.push(''); t.push('Contacto: ' + cfg.telefono); }
+  return t.join('\n');
+}
+
+function hojaResumen() {
+  var txt = textoResumen();
+  abrirHoja('Resumen para el cliente',
+    '<p class="nota" style="margin-top:0">Este texto no incluye costos internos ' +
+    'ni márgenes: solo lo que el cliente debe ver.</p>' +
+    '<textarea id="resumen-txt" rows="14" style="width:100%;font-size:13px;' +
+    'padding:11px;border:1px solid #D9C56A;border-radius:11px;background:#FFFDF2">' +
+    esc(txt) + '</textarea>' +
+    '<button type="button" class="btn-primario" id="btn-copiar">Copiar texto</button>' +
+    '<p class="nota">Luego péguelo en WhatsApp, en un correo o donde lo necesite.</p>');
+  $('#btn-copiar').addEventListener('click', function () {
+    var ta = $('#resumen-txt');
+    ta.select();
+    var ok = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(ta.value).then(function () {
+        aviso('Texto copiado.', 'bien');
+      }).catch(function () { aviso('Selecciónelo y cópielo a mano.', 'mal'); });
+      return;
+    }
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+    aviso(ok ? 'Texto copiado.' : 'Selecciónelo y cópielo a mano.', ok ? 'bien' : 'mal');
+  });
+}
+
+/* ---------- lineas de la cotizacion al crear un evento ---------- */
+function pintarNuevasLineas() {
+  var cont = $('#nuevo-lineas');
+  if (!cont) { return; }
+  var ls = estado.nuevasLineas;
+  var venta = ls.reduce(function (a, x) { return a + num(x.total); }, 0);
+  var costo = ls.reduce(function (a, x) {
+    return a + num(x.cantidad) * num(x.costo_unitario);
+  }, 0);
+  cont.innerHTML = ls.length ? ls.map(function (x, i) {
+    return '<div class="reng"><div class="cuerpo">' +
+      '<div class="t">' + esc(x.descripcion) + '</div>' +
+      '<div class="s">' + num(x.cantidad) + ' ' + esc(x.unidad || '') +
+      ' x ' + dinero(x.precio_unitario) + '</div></div>' +
+      '<div class="m">' + dinero(x.total) + '</div>' +
+      '<button class="x" data-quitar-linea="' + i + '" aria-label="Quitar">&#10005;</button>' +
+      '</div>';
+  }).join('') : '<p class="vacio">Sin líneas. Puede dejarlo así y escribir el costo ' +
+                'y el precio a mano más abajo.</p>';
+  var fn = $('#form-nuevo');
+  if (ls.length) {
+    fn.costo_cotizado.value = Math.round(costo * 100) / 100;
+    fn.precio_cotizado.value = Math.round(venta * 100) / 100;
+    fn.costo_cotizado.dispatchEvent(new Event('input'));
+  }
+}
+
 function recalcularLocal() {
   var d = estado.detalle;
   if (!d) { return; }
@@ -712,6 +1166,11 @@ function recalcularLocal() {
   var hechas = (d.checklist || []).filter(function (t) {
     return String(t.hecho).toUpperCase() === 'SI';
   }).length;
+  var pg = (d.pagos || []).reduce(function (a, x) { return a + num(x.monto); }, 0);
+  d.evento.pagado = pg;
+  d.evento.pagos_registrados = (d.pagos || []).length;
+  d.evento.saldo = p - pg;
+  d.evento.pagado_pct = p > 0 ? pg / p : 0;
   d.evento.costo_real = cR;
   d.evento.desvio_costo = cR - cC;
   d.evento.desvio_pct = cC > 0 ? (cR - cC) / cC : 0;
@@ -856,7 +1315,9 @@ function demoInit() {
       { cod: 'ING-070', nombre: 'Bandeja de aluminio grande', categoria: 'EMPAQUES', unidad: 'Unidad', costo_vigente: 54, merma: 0, costo_neto: 54, proveedor: 'Desechables RD' }
     ],
     plantillas: [], usuarios: [{ id: 'u1', nombre: 'Demostración', rol: 'admin' }],
-    eventos: [], lineas: [], consumos: [], checklist: []
+    capacidades: ['pagos', 'lineas', 'editar'],
+    metodos_pago: ['Efectivo', 'Transferencia', 'Tarjeta', 'Cheque', 'Otro'],
+    eventos: [], lineas: [], consumos: [], checklist: [], pagos: []
   };
   var d1 = new Date(); d1.setDate(d1.getDate() + 8);
   var d2 = new Date(); d2.setDate(d2.getDate() + 22);
@@ -946,6 +1407,14 @@ function demoEnriquecer(ev) {
   o.avance = tareas.length ? hechas / tareas.length : 0;
   o.alerta_desvio = cC > 0 && cR > cC * 1.05;
   o.alerta_sin_consumos = ['Entregado', 'Cobrado'].indexOf(ev.estado) >= 0 && !mios.length;
+  var cob = demo.pagos.filter(function (c) { return c.evento_id === ev.id; });
+  var pagado = cob.reduce(function (a, c) { return a + num(c.monto); }, 0);
+  o.pagado = pagado;
+  o.pagos_registrados = cob.length;
+  o.saldo = p - pagado;
+  o.pagado_pct = p > 0 ? pagado / p : 0;
+  o.alerta_saldo = ['Entregado', 'Cobrado'].indexOf(ev.estado) >= 0 &&
+                   p > 0 && pagado + 0.01 < p;
   return o;
 }
 
@@ -966,6 +1435,7 @@ function demoApi(accion, p) {
           case 'ping': return resolver({ servidor: 'demo' });
           case 'catalogo': return resolver({
             config: demo.config, estados: demo.estados,
+            capacidades: demo.capacidades, metodos_pago: demo.metodos_pago,
             tipos_consumo: demo.tipos_consumo, recetas: demo.recetas,
             insumos: demo.insumos, plantillas: demo.plantillas,
             usuarios: demo.usuarios
@@ -989,7 +1459,8 @@ function demoApi(accion, p) {
               consumos: demo.consumos.filter(f),
               checklist: demo.checklist.filter(f).sort(function (a, b) {
                 return a.orden - b.orden;
-              })
+              }),
+              pagos: demo.pagos.filter(f)
             });
           }
           case 'eventos.crear': {
@@ -1014,7 +1485,17 @@ function demoApi(accion, p) {
               demo.checklist.push({ id: id(), evento_id: nid, orden: i + 1, tarea: t,
                                     hecho: '', hecho_por: '', hecho_en: '' });
             });
-            return resolver({ id: nid, numero: 'EV-DEMO', tareas: ts.length, lineas: 0 });
+            var lns = (p.lineas || []).map(function (l) {
+              return {
+                id: id(), evento_id: nid, cod_receta: l.cod_receta || '',
+                descripcion: l.descripcion || '', cantidad: num(l.cantidad),
+                unidad: l.unidad || '', precio_unitario: num(l.precio_unitario),
+                total: num(l.total) || num(l.cantidad) * num(l.precio_unitario)
+              };
+            });
+            lns.forEach(function (l) { demo.lineas.push(l); });
+            return resolver({ id: nid, numero: 'EV-DEMO', tareas: ts.length,
+                              lineas: lns.length });
           }
           case 'eventos.estado': {
             var e2 = buscar(demo.eventos, p.id);
@@ -1023,7 +1504,7 @@ function demoApi(accion, p) {
           }
           case 'eventos.borrar':
             quitar(demo.eventos, p.id);
-            ['lineas', 'consumos', 'checklist'].forEach(function (t) {
+            ['lineas', 'consumos', 'checklist', 'pagos'].forEach(function (t) {
               demo[t] = demo[t].filter(function (x) { return x.evento_id !== p.id; });
             });
             return resolver({ id: p.id, borrado: true });
@@ -1061,6 +1542,38 @@ function demoApi(accion, p) {
             }
             return resolver({ id: p.id, hecho: p.hecho });
           }
+          case 'eventos.actualizar': {
+            var eu = buscar(demo.eventos, p.id);
+            if (eu) {
+              Object.keys(p.cambios || {}).forEach(function (k) {
+                eu[k] = ['personas', 'costo_cotizado', 'precio_cotizado'].indexOf(k) >= 0
+                  ? num(p.cambios[k]) : p.cambios[k];
+              });
+            }
+            return resolver({ id: p.id });
+          }
+          case 'lineas.crear': {
+            var nl = p.linea || {};
+            nl.id = id();
+            nl.total = num(nl.total) || num(nl.cantidad) * num(nl.precio_unitario);
+            demo.lineas.push(nl);
+            return resolver(nl);
+          }
+          case 'lineas.borrar':
+            quitar(demo.lineas, p.id);
+            return resolver({ id: p.id, borrado: true });
+          case 'pagos.crear': {
+            var np = p.pago || {};
+            np.id = id();
+            np.monto = num(np.monto);
+            np.registrado_por = estado.usuario || 'Demostración';
+            np.registrado_en = '';
+            demo.pagos.unshift(np);
+            return resolver(np);
+          }
+          case 'pagos.borrar':
+            quitar(demo.pagos, p.id);
+            return resolver({ id: p.id, borrado: true });
           default: throw new Error('En modo demostración no está disponible: ' + accion);
         }
       } catch (err) { rechazar(err); }
@@ -1157,8 +1670,12 @@ function conectarEventos() {
     }
     var btn = $('button[type=submit]', fn);
     btn.disabled = true; btn.textContent = 'Creando…';
-    api('eventos.crear', { evento: o }).then(function (r) {
-      fn.reset(); previoMargen();
+    api('eventos.crear', { evento: o, lineas: estado.nuevasLineas })
+      .then(function (r) {
+      fn.reset();
+      estado.nuevasLineas = [];
+      pintarNuevasLineas();
+      previoMargen();
       aviso('Evento creado con ' + r.tareas + ' tareas.', 'bien');
       return cargarEventos().then(function () {
         if (r.id) { abrirDetalle(r.id); } else { ir('eventos'); pintarEventos(); }
@@ -1314,6 +1831,91 @@ function conectarEventos() {
     });
   });
   window.addEventListener('offline', pintarChip);
+
+  /* ---- acciones de la cabecera de la ficha ---- */
+  $('#detalle-cab').addEventListener('click', function (ev) {
+    if (ev.target.id === 'btn-editar-evento') { hojaEditarEvento(); }
+    if (ev.target.id === 'btn-resumen') { hojaResumen(); }
+  });
+
+  /* ---- lineas y pagos dentro de la ficha ---- */
+  $('#detalle-cuerpo').addEventListener('click', function (ev) {
+    if (ev.target.id === 'btn-nueva-linea') { hojaLinea(); return; }
+    if (ev.target.id === 'btn-nuevo-pago') { hojaPago(); return; }
+
+    var bl = ev.target.closest('[data-borrar-linea]');
+    if (bl) {
+      var lid = bl.dataset.borrarLinea;
+      var ln = (estado.detalle.lineas || []).filter(function (x) {
+        return x.id === lid;
+      })[0];
+      if (!confirm('¿Borrar la línea «' + (ln ? ln.descripcion : '') + '»?')) { return; }
+      escribir('lineas.borrar', { id: lid }, 'Borrar línea')
+        .then(function () { aviso('Línea borrada.', 'bien'); return refrescarDetalle(); })
+        .catch(function (err) {
+          if (err.pendiente) {
+            estado.detalle.lineas = estado.detalle.lineas.filter(function (x) {
+              return x.id !== lid;
+            });
+            pintarDetalle(); aviso('Sin conexión: el borrado quedó pendiente.');
+            return;
+          }
+          aviso(err.message, 'mal');
+        });
+      return;
+    }
+
+    var bp = ev.target.closest('[data-borrar-pago]');
+    if (bp) {
+      var pid = bp.dataset.borrarPago;
+      var pa = (estado.detalle.pagos || []).filter(function (x) {
+        return x.id === pid;
+      })[0];
+      if (!confirm('¿Borrar el pago de ' + dinero(pa ? pa.monto : 0) + '?\n\n' +
+                   'Se elimina de la hoja y el saldo pendiente vuelve a subir.')) { return; }
+      escribir('pagos.borrar', { id: pid }, 'Borrar pago')
+        .then(function () { aviso('Pago borrado.', 'bien'); return refrescarDetalle(); })
+        .catch(function (err) {
+          if (err.pendiente) {
+            estado.detalle.pagos = estado.detalle.pagos.filter(function (x) {
+              return x.id !== pid;
+            });
+            recalcularLocal(); pintarDetalle();
+            aviso('Sin conexión: el borrado quedó pendiente.');
+            return;
+          }
+          aviso(err.message, 'mal');
+        });
+    }
+  });
+
+  /* ---- lineas del formulario de alta ---- */
+  $('#btn-agregar-linea-nueva').addEventListener('click', function () {
+    if (!estado.catalogo || !(estado.catalogo.recetas || []).length) {
+      aviso('El catálogo todavía no se ha cargado.', 'mal'); return;
+    }
+    hojaLinea('nuevo');
+  });
+  $('#nuevo-lineas').addEventListener('click', function (ev) {
+    var q = ev.target.closest('[data-quitar-linea]');
+    if (!q) { return; }
+    estado.nuevasLineas.splice(Number(q.dataset.quitarLinea), 1);
+    pintarNuevasLineas();
+  });
+
+  /* ---- al elegir un cliente conocido, rellenar lo que ya sabemos ---- */
+  $('#form-nuevo').cliente.addEventListener('change', function (ev) {
+    var n = String(ev.target.value || '').trim().toLowerCase();
+    var c = clientes().filter(function (x) {
+      return x.nombre.toLowerCase() === n;
+    })[0];
+    if (!c) { return; }
+    var fn2 = $('#form-nuevo');
+    if (!fn2.contacto.value && c.contacto) { fn2.contacto.value = c.contacto; }
+    if (!fn2.lugar.value && c.lugar) { fn2.lugar.value = c.lugar; }
+    aviso('Cliente conocido: ' + c.eventos + ' evento(s), ' +
+          dinero0(c.facturado) + ' facturado.', 'bien');
+  });
 }
 
 /* ------------------------------------------------------------------ ARRANQUE */

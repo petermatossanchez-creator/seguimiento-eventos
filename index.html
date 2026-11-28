@@ -57,8 +57,10 @@
          completar después desde la ficha del evento.</p>
 
       <label>Cliente *
-        <input name="cliente" required autocomplete="off" placeholder="Nombre del cliente">
+        <input name="cliente" required autocomplete="off" list="lista-clientes"
+               placeholder="Nombre del cliente">
       </label>
+      <datalist id="lista-clientes"></datalist>
       <label>Fecha del evento *
         <input name="fecha_evento" type="date" required>
       </label>
@@ -83,6 +85,14 @@
       <label>Lugar
         <input name="lugar" type="text" placeholder="Salón, dirección o sector" autocomplete="off">
       </label>
+
+      <h2 class="titulo-seccion">Qué se le cotiza</h2>
+      <p class="nota">Agregue las líneas del recetario y la app calcula sola el
+         costo, el precio y el margen. Si ya tiene las cifras del Excel, puede
+         saltarse esto y escribirlas abajo.</p>
+      <div id="nuevo-lineas" class="lista" style="margin-top:9px"></div>
+      <button type="button" id="btn-agregar-linea-nueva" class="btn-secundario">
+        Agregar línea del recetario</button>
 
       <h2 class="titulo-seccion">Respaldo financiero</h2>
       <p class="nota">Copie estas dos cifras de la calculadora del Excel. Con ellas
