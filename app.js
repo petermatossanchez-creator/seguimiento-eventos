@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '2.1.0';
+var VERSION = '3.0.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -492,12 +492,19 @@ function pintarCatalogo() {
                     String(x.categoria)).toLowerCase().indexOf(q) >= 0;
     });
     html = r.map(function (x) {
-      return '<div class="reng"><div class="cuerpo">' +
+      var n = (cat.detalle || []).filter(function (y) {
+        return y.cod_receta === x.cod;
+      }).length;
+      return '<button class="reng" data-receta="' + esc(x.cod) + '" ' +
+        'style="text-align:left;cursor:pointer;width:100%">' +
+        '<div class="cuerpo">' +
         '<div class="t">' + esc(x.nombre) + '</div>' +
         '<div class="s">' + esc(x.cod) + ' · ' + esc(x.categoria) +
           ' · rinde ' + num(x.rendimiento_base) + ' ' + esc(x.unidad_rendimiento) +
-          ' · costo ' + dinero(x.costo_unitario) + '</div></div>' +
-        '<div class="m">' + dinero(x.precio_sugerido) + '</div></div>';
+          ' · ' + n + ' insumo(s) · costo ' + dinero(x.costo_unitario) +
+          '</div></div>' +
+        '<div class="m">' + dinero(x.precio_sugerido) + '</div>' +
+        '<span class="x" style="color:var(--suave)">&#8250;</span></button>';
     }).join('');
     if (r.length) {
       html = '<p class="nota" style="margin-bottom:4px">A la derecha, el precio de venta sugerido por ' +
@@ -509,12 +516,15 @@ function pintarCatalogo() {
                     String(x.categoria)).toLowerCase().indexOf(q) >= 0;
     });
     html = i.map(function (x) {
-      return '<div class="reng"><div class="cuerpo">' +
+      return '<button class="reng" data-insumo="' + esc(x.cod) + '" ' +
+        'style="text-align:left;cursor:pointer;width:100%">' +
+        '<div class="cuerpo">' +
         '<div class="t">' + esc(x.nombre) + '</div>' +
         '<div class="s">' + esc(x.cod) + ' · ' + esc(x.categoria) +
           ' · compra ' + dinero(x.costo_vigente) + ' / ' + esc(x.unidad) +
           ' · merma ' + pct(x.merma) + '</div></div>' +
-        '<div class="m">' + dinero(x.costo_neto) + '</div></div>';
+        '<div class="m">' + dinero(x.costo_neto) + '</div>' +
+        '<span class="x" style="color:var(--suave)">&#8250;</span></button>';
     }).join('');
     if (i.length) {
       html = '<p class="nota" style="margin-bottom:4px">A la derecha, el costo neto aprovechable: ' +
@@ -851,6 +861,330 @@ function hojaTarea() {
         aviso(err.pendiente ? 'Sin conexión: la tarea quedó pendiente.' : err.message,
               err.pendiente ? '' : 'mal');
       });
+  });
+}
+
+/* ================= FICHAS DEL CATALOGO ================= */
+
+function _rec(cod) {
+  return ((estado.catalogo && estado.catalogo.recetas) || [])
+    .filter(function (x) { return x.cod === cod; })[0];
+}
+function _ins(cod) {
+  return ((estado.catalogo && estado.catalogo.insumos) || [])
+    .filter(function (x) { return x.cod === cod; })[0];
+}
+function _lineasDe(cod) {
+  return ((estado.catalogo && estado.catalogo.detalle) || [])
+    .filter(function (x) { return x.cod_receta === cod; });
+}
+
+/* Tras cualquier cambio el servidor rehace los costos: hay que recargar. */
+function trasCambioCatalogo(msg, volverA) {
+  return api('catalogo', {}).then(function (d) {
+    estado.catalogo = d;
+    guardarLS(LS.cat, d);
+    pintarCatalogo();
+    aviso(msg, 'bien');
+    if (volverA) { volverA(); } else { cerrarHoja(); }
+  }).catch(function (err) { aviso(err.message, 'mal'); });
+}
+
+function _guardando(form, texto) {
+  var b = $('button[type=submit]', form);
+  if (b) { b.disabled = true; b.textContent = texto || 'Guardando…'; }
+}
+
+/* ---------- ficha de una receta: desglose y modificacion ---------- */
+function hojaReceta(cod) {
+  var r = _rec(cod);
+  if (!r) { return; }
+  var ls = _lineasDe(cod);
+  var total = ls.reduce(function (a, x) { return a + num(x.costo_linea); }, 0);
+  var editable = puede('catalogo_edit');
+
+  abrirHoja(r.nombre,
+    '<div class="finanzas" style="margin-bottom:11px">' +
+      fin('Rendimiento', num(r.rendimiento_base) + ' ' + esc(r.unidad_rendimiento)) +
+      fin('Categoria', esc(r.categoria)) +
+      fin('Costo de la receta', dinero(total)) +
+      fin('Costo por ' + esc(String(r.unidad_rendimiento).toLowerCase()
+          .replace(/s$/, '')), dinero(r.costo_unitario)) +
+      fin('Precio de venta sugerido', dinero(r.precio_sugerido), 'bueno', true) +
+    '</div>' +
+    (editable
+      ? '<div class="fila-2" style="margin-bottom:11px">' +
+        '<button type="button" class="btn-secundario" id="rec-editar" ' +
+        'style="margin:0">Modificar la ficha</button>' +
+        '<button type="button" class="btn-primario" id="rec-add" ' +
+        'style="margin:0">Agregar insumo</button></div>'
+      : '') +
+    '<p class="nota" style="margin:0 0 7px">Desglose para ' +
+      num(r.rendimiento_base) + ' ' + esc(r.unidad_rendimiento) +
+      '. Las cantidades son netas; el costo ya incluye la merma.</p>' +
+    '<div class="lista">' + (ls.length ? ls.map(function (x) {
+      return '<div class="reng">' +
+        '<div class="cuerpo"><div class="t">' + esc(x.nombre_insumo || x.cod_insumo) +
+        '</div><div class="s">' + num(x.cantidad) + ' ' + esc(x.unidad) +
+        ' × ' + dinero(x.costo_neto) + ' · merma ' + pct(x.merma) + '</div></div>' +
+        '<div class="m">' + dinero(x.costo_linea) + '</div>' +
+        (editable
+          ? '<button class="x" data-rec-linea="' + esc(x.cod_insumo) +
+            '" aria-label="Modificar" style="color:var(--verde)">&#9998;</button>' +
+            '<button class="x" data-rec-quitar="' + esc(x.cod_insumo) +
+            '" aria-label="Quitar">&#10005;</button>'
+          : '') + '</div>';
+    }).join('') : '<p class="vacio">Esta receta no tiene insumos registrados.</p>') +
+    '</div>' +
+    '<div class="total-linea" style="margin-top:11px">' +
+      '<span>Costo total de la receta</span><span>' + dinero(total) + '</span></div>');
+
+  var cuerpo = $('#hoja-cuerpo');
+  if (editable) {
+    $('#rec-editar').addEventListener('click', function () { hojaRecetaEditar(cod); });
+    $('#rec-add').addEventListener('click', function () { hojaRecetaLinea(cod, null); });
+  }
+  cuerpo.addEventListener('click', function (ev) {
+    var e1 = ev.target.closest('[data-rec-linea]');
+    if (e1) { hojaRecetaLinea(cod, e1.dataset.recLinea); return; }
+    var e2 = ev.target.closest('[data-rec-quitar]');
+    if (!e2) { return; }
+    var ci = e2.dataset.recQuitar;
+    var l = ls.filter(function (x) { return x.cod_insumo === ci; })[0];
+    if (!confirm('¿Quitar «' + (l ? l.nombre_insumo : ci) + '» de esta receta?\n\n' +
+                 'El costo de la receta y su precio sugerido se recalculan.')) { return; }
+    api('recetas.linea.borrar', { cod_receta: cod, cod_insumo: ci })
+      .then(function () {
+        return trasCambioCatalogo('Insumo quitado de la receta.',
+                                  function () { hojaReceta(cod); });
+      })
+      .catch(function (err) { aviso(err.message, 'mal'); });
+  });
+}
+
+/* ---------- modificar la cabecera de la receta ---------- */
+function hojaRecetaEditar(cod) {
+  var r = _rec(cod);
+  var unidades = (estado.catalogo && estado.catalogo.config &&
+                  []) || ['Porciones', 'Unidades', 'Bandejas', 'Personas',
+                          'Vasos', 'Tazas', 'Litros'];
+  abrirHoja('Modificar ' + r.cod,
+    '<form id="form-rec">' +
+    '<label>Nombre<input name="nombre" value="' + esc(r.nombre) + '"></label>' +
+    '<label>Categoria de servicio<select name="categoria">' +
+      ['PICADERA', 'BUFFET', 'BASE'].map(function (c) {
+        return '<option' + (c === r.categoria ? ' selected' : '') + '>' + c +
+               '</option>';
+      }).join('') + '</select></label>' +
+    '<div class="fila-2">' +
+      '<label>Rendimiento base<input name="rendimiento_base" type="number" ' +
+        'step="any" min="0" inputmode="decimal" value="' +
+        num(r.rendimiento_base) + '"></label>' +
+      '<label>Unidad<select name="unidad_rendimiento">' +
+        unidades.map(function (u) {
+          return '<option' + (u === r.unidad_rendimiento ? ' selected' : '') +
+                 '>' + u + '</option>';
+        }).join('') + '</select></label>' +
+    '</div>' +
+    '<label>Unidades por bandeja<input name="unidades_por_bandeja" ' +
+      'type="number" step="any" min="0" inputmode="decimal" value="' +
+      num(r.unidades_por_bandeja) + '"></label>' +
+    '<p class="nota">Al cambiar el rendimiento, el costo por porcion y el ' +
+      'precio sugerido se recalculan solos.</p>' +
+    '<button type="submit" class="btn-primario">Guardar</button>' +
+    '<button type="button" class="btn-secundario" id="rec-volver">Volver al desglose</button>' +
+    '</form>');
+  $('#rec-volver').addEventListener('click', function () { hojaReceta(cod); });
+  $('#form-rec').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target), c = {};
+    fd.forEach(function (v, k) { c[k] = typeof v === 'string' ? v.trim() : v; });
+    if (!c.nombre) { aviso('El nombre no puede quedar vacio.', 'mal'); return; }
+    if (num(c.rendimiento_base) <= 0) {
+      aviso('El rendimiento debe ser mayor que cero.', 'mal'); return;
+    }
+    _guardando(ev.target);
+    api('recetas.actualizar', { cod: cod, cambios: c })
+      .then(function () {
+        return trasCambioCatalogo('Receta modificada.',
+                                  function () { hojaReceta(cod); });
+      })
+      .catch(function (err) { aviso(err.message, 'mal'); hojaReceta(cod); });
+  });
+}
+
+/* ---------- agregar o cambiar un insumo de la receta ---------- */
+function hojaRecetaLinea(cod, codInsumo) {
+  var ins = (estado.catalogo && estado.catalogo.insumos) || [];
+  var actual = codInsumo
+    ? _lineasDe(cod).filter(function (x) { return x.cod_insumo === codInsumo; })[0]
+    : null;
+  abrirHoja(actual ? 'Cambiar cantidad' : 'Agregar insumo a la receta',
+    '<form id="form-rl">' +
+    (actual
+      ? '<p class="nota" style="margin-top:0"><strong>' +
+        esc(actual.nombre_insumo) + '</strong> · ' + dinero(actual.costo_neto) +
+        ' por ' + esc(actual.unidad) + '</p>'
+      : '<label>Insumo<select name="cod_insumo">' +
+        '<option value="">— elija un insumo —</option>' +
+        ins.map(function (x) {
+          return '<option value="' + esc(x.cod) + '">' + esc(x.nombre) + ' (' +
+                 dinero(x.costo_neto) + ' / ' + esc(x.unidad) + ')</option>';
+        }).join('') + '</select></label>') +
+    '<label>Cantidad neta para toda la receta' +
+      '<input name="cantidad" type="number" step="any" min="0" ' +
+      'inputmode="decimal" value="' + (actual ? num(actual.cantidad) : '') +
+      '"></label>' +
+    '<p class="margen-previo" id="rl-costo">Costo de la linea: —</p>' +
+    '<button type="submit" class="btn-primario">Guardar</button>' +
+    '<button type="button" class="btn-secundario" id="rl-volver">Volver al desglose</button>' +
+    '</form>');
+  var f = $('#form-rl');
+  function recalc() {
+    var neto = actual ? num(actual.costo_neto)
+      : (_ins(f.cod_insumo ? f.cod_insumo.value : '') || {}).costo_neto || 0;
+    $('#rl-costo').textContent = 'Costo de la linea: ' +
+      dinero(num(f.cantidad.value) * num(neto));
+  }
+  f.cantidad.addEventListener('input', recalc);
+  if (f.cod_insumo) { f.cod_insumo.addEventListener('change', recalc); }
+  recalc();
+  $('#rl-volver').addEventListener('click', function () { hojaReceta(cod); });
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var ci = actual ? actual.cod_insumo : f.cod_insumo.value;
+    if (!ci) { aviso('Elija un insumo.', 'mal'); return; }
+    if (num(f.cantidad.value) <= 0) {
+      aviso('La cantidad debe ser mayor que cero.', 'mal'); return;
+    }
+    _guardando(ev.target);
+    api('recetas.linea.guardar',
+        { cod_receta: cod, cod_insumo: ci, cantidad: num(f.cantidad.value) })
+      .then(function () {
+        return trasCambioCatalogo('Receta actualizada.',
+                                  function () { hojaReceta(cod); });
+      })
+      .catch(function (err) { aviso(err.message, 'mal'); hojaReceta(cod); });
+  });
+}
+
+/* ---------- ficha de un insumo ---------- */
+function hojaInsumo(cod) {
+  var x = _ins(cod);
+  if (!x) { return; }
+  var usos = ((estado.catalogo && estado.catalogo.detalle) || [])
+    .filter(function (d) { return d.cod_insumo === cod; });
+  var editable = puede('catalogo_edit');
+  abrirHoja(x.nombre,
+    '<div class="finanzas" style="margin-bottom:11px">' +
+      fin('Codigo', esc(x.cod)) +
+      fin('Categoria', esc(x.categoria)) +
+      fin('Precio de compra', dinero(x.costo_vigente) + ' / ' + esc(x.unidad)) +
+      fin('Merma', pct(x.merma)) +
+      fin('Costo neto aprovechable', dinero(x.costo_neto), 'bueno', true) +
+    '</div>' +
+    '<p class="nota" style="margin:0 0 9px">' +
+      (x.proveedor ? 'Proveedor: ' + esc(x.proveedor) + '. ' : '') +
+      'Se usa en <strong>' + usos.length + '</strong> receta(s).' +
+      (usos.length ? ' Al cambiar su precio, todas se recalculan.' : '') + '</p>' +
+    (usos.length
+      ? '<div class="lista" style="margin-bottom:11px">' + usos.map(function (u) {
+          var r = _rec(u.cod_receta) || {};
+          return '<div class="reng"><div class="cuerpo">' +
+            '<div class="t">' + esc(r.nombre || u.cod_receta) + '</div>' +
+            '<div class="s">' + num(u.cantidad) + ' ' + esc(u.unidad) +
+            '</div></div><div class="m">' + dinero(u.costo_linea) + '</div></div>';
+        }).join('') + '</div>'
+      : '') +
+    (editable
+      ? '<button type="button" class="btn-primario" id="ins-editar">' +
+        'Modificar este insumo</button>' +
+        '<button type="button" class="btn-peligro" id="ins-borrar">Borrar insumo</button>'
+      : ''));
+  if (!editable) { return; }
+  $('#ins-editar').addEventListener('click', function () { hojaInsumoEditar(cod); });
+  $('#ins-borrar').addEventListener('click', function () {
+    var aviso1 = usos.length
+      ? 'Este insumo se usa en ' + usos.length + ' receta(s). Si lo borra, se ' +
+        'quita tambien de ellas y sus costos bajan.\n\n'
+      : '';
+    if (!confirm(aviso1 + '¿Borrar «' + x.nombre + '» del catalogo?')) { return; }
+    api('insumos.borrar', { cod: cod, forzar: usos.length > 0 })
+      .then(function () { return trasCambioCatalogo('Insumo borrado.'); })
+      .catch(function (err) { aviso(err.message, 'mal'); });
+  });
+}
+
+/* ---------- crear o modificar un insumo ---------- */
+function hojaInsumoEditar(cod) {
+  var x = cod ? _ins(cod) : null;
+  var cats = (estado.catalogo && estado.catalogo.insumos || [])
+    .map(function (i) { return i.categoria; });
+  var unicas = [];
+  cats.concat(['PROTEINAS', 'LACTEOS', 'VEGETALES', 'VIVERES',
+               'HARINAS Y SECOS', 'CONDIMENTOS', 'BEBIDAS', 'EMPAQUES',
+               'DESECHABLES', 'OTROS']).forEach(function (c) {
+    if (c && unicas.indexOf(c) < 0) { unicas.push(c); }
+  });
+  abrirHoja(x ? 'Modificar ' + x.cod : 'Insumo nuevo',
+    '<form id="form-ins">' +
+    (x ? '' : '<label>Codigo<input name="cod" autocomplete="off" ' +
+         'placeholder="ING-100"></label>') +
+    '<label>Nombre<input name="nombre" autocomplete="off" value="' +
+      esc(x ? x.nombre : '') + '"></label>' +
+    '<label>Categoria<select name="categoria">' +
+      unicas.map(function (c) {
+        return '<option' + (x && c === x.categoria ? ' selected' : '') + '>' +
+               esc(c) + '</option>';
+      }).join('') + '</select></label>' +
+    '<div class="fila-2">' +
+      '<label>Precio de compra<input name="costo_vigente" type="number" ' +
+        'step="any" min="0" inputmode="decimal" value="' +
+        (x ? num(x.costo_vigente) : '') + '"></label>' +
+      '<label>Unidad<input name="unidad" autocomplete="off" value="' +
+        esc(x ? x.unidad : '') + '" placeholder="Libra"></label>' +
+    '</div>' +
+    '<label>Merma (0.15 = 15%)<input name="merma" type="number" step="any" ' +
+      'min="0" max="0.95" inputmode="decimal" value="' +
+      (x ? num(x.merma) : '0') + '"></label>' +
+    '<label>Proveedor<input name="proveedor" autocomplete="off" value="' +
+      esc(x ? x.proveedor : '') + '"></label>' +
+    '<p class="margen-previo" id="ins-neto">Costo neto: —</p>' +
+    '<button type="submit" class="btn-primario">Guardar</button>' +
+    (x ? '<button type="button" class="btn-secundario" id="ins-volver">Volver</button>'
+       : '') + '</form>');
+  var f = $('#form-ins');
+  function recalc() {
+    var m = Math.min(Math.max(num(f.merma.value), 0), 0.95);
+    var n = num(f.costo_vigente.value) / (1 - m);
+    $('#ins-neto').textContent = 'Costo neto aprovechable: ' + dinero(n) +
+      (f.unidad.value ? ' por ' + f.unidad.value : '');
+  }
+  ['costo_vigente', 'merma', 'unidad'].forEach(function (k) {
+    f[k].addEventListener('input', recalc);
+  });
+  recalc();
+  if (x) { $('#ins-volver').addEventListener('click', function () { hojaInsumo(cod); }); }
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(ev.target), d = {};
+    fd.forEach(function (v, k) { d[k] = typeof v === 'string' ? v.trim() : v; });
+    if (!d.nombre) { aviso('Escriba el nombre.', 'mal'); return; }
+    if (!x && !d.cod) { aviso('Escriba un codigo para el insumo.', 'mal'); return; }
+    d.costo_vigente = num(d.costo_vigente);
+    d.merma = num(d.merma);
+    _guardando(ev.target);
+    var pr = x
+      ? api('insumos.actualizar', { cod: cod, cambios: d })
+      : api('insumos.crear', { insumo: d });
+    pr.then(function () {
+      return trasCambioCatalogo(x ? 'Insumo modificado.' : 'Insumo agregado.',
+                                x ? function () { hojaInsumo(cod); } : null);
+    }).catch(function (err) {
+      aviso(err.message, 'mal');
+      var b = $('button[type=submit]', f);
+      if (b) { b.disabled = false; b.textContent = 'Guardar'; }
+    });
   });
 }
 
@@ -1638,6 +1972,19 @@ function conectarEventos() {
   var tCat = null;
   $('#buscar-cat').addEventListener('input', function () {
     clearTimeout(tCat); tCat = setTimeout(pintarCatalogo, 180);
+  });
+  $('#lista-catalogo').addEventListener('click', function (ev) {
+    var r = ev.target.closest('[data-receta]');
+    if (r) { hojaReceta(r.dataset.receta); return; }
+    var i = ev.target.closest('[data-insumo]');
+    if (i) { hojaInsumo(i.dataset.insumo); }
+  });
+  $('#btn-nuevo-insumo').addEventListener('click', function () {
+    if (!estado.catalogo) { aviso('El catalogo no se ha cargado.', 'mal'); return; }
+    if (!puede('catalogo_edit')) {
+      aviso('Su servidor todavia no permite editar el catalogo.', 'mal'); return;
+    }
+    hojaInsumoEditar(null);
   });
 
   /* nuevo evento */
