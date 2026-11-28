@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '2.0.0';
+var VERSION = '2.1.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -1799,6 +1799,7 @@ function conectarEventos() {
       return cargarEventos().then(pintarAjustes);
     });
   });
+  $('#btn-actualizar').addEventListener('click', forzarActualizacion);
   $('#btn-limpiar').addEventListener('click', function () {
     if (estado.cola.length &&
         !confirm('Hay ' + estado.cola.length + ' cambio(s) pendientes que se perderán. ' +
@@ -1918,6 +1919,30 @@ function conectarEventos() {
   });
 }
 
+/* Ultimo recurso: borra el programa guardado y vuelve a pedirlo a la red.
+   No toca la configuracion ni los pendientes. */
+function forzarActualizacion() {
+  var b = $('#btn-actualizar');
+  if (b) { b.disabled = true; b.textContent = 'Buscando…'; }
+  var tareas = [];
+  if ('serviceWorker' in navigator) {
+    tareas.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+      return Promise.all(rs.map(function (r) { return r.unregister(); }));
+    }).catch(function () { return null; }));
+  }
+  if (window.caches && caches.keys) {
+    tareas.push(caches.keys().then(function (ks) {
+      return Promise.all(ks.map(function (k) { return caches.delete(k); }));
+    }).catch(function () { return null; }));
+  }
+  Promise.all(tareas).then(function () {
+    aviso('Descargando la versión más reciente…', 'bien');
+    setTimeout(function () {
+      location.replace(location.pathname + '?r=' + Date.now());
+    }, 700);
+  });
+}
+
 /* ------------------------------------------------------------------ ARRANQUE */
 function arrancar() {
   var cfg = leerLS(LS.cfg, {});
@@ -1964,6 +1989,14 @@ function arrancar() {
                location.hostname === '127.0.0.1';
   if ('serviceWorker' in navigator && seguro) {
     navigator.serviceWorker.register('sw.js').catch(function () { /* opcional */ });
+    /* Si entra en servicio una version distinta de la que cargo esta pagina,
+       se recarga una sola vez para que el usuario quede en la mas reciente. */
+    var yaRecargado = false;
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (yaRecargado) { return; }
+      yaRecargado = true;
+      location.reload();
+    });
   }
 }
 
