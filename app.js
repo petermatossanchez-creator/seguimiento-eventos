@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '3.0.1';
+var VERSION = '3.1.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -163,6 +163,44 @@ function aviso(msg, tipo) {
   el.className = 'aviso' + (tipo ? ' ' + tipo : '');
   clearTimeout(avisoT);
   avisoT = setTimeout(function () { el.className = 'aviso oculto'; }, 3600);
+}
+
+/* ---------- conexion sin teclear ----------
+   Un enlace de conexion lleva la direccion del servidor y el token metidos en
+   el parametro "s". La app los guarda en el telefono y limpia la direccion,
+   para que el token no quede a la vista ni en el historial del navegador. */
+function _b64url(txt) {
+  return btoa(unescape(encodeURIComponent(txt)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function _deB64url(txt) {
+  var t = String(txt).replace(/-/g, '+').replace(/_/g, '/');
+  while (t.length % 4) { t += '='; }
+  return decodeURIComponent(escape(atob(t)));
+}
+
+function crearEnlaceConexion(incluirNombre) {
+  var datos = [estado.url, estado.token];
+  if (incluirNombre) { datos.push(estado.usuario || ''); }
+  return location.origin + location.pathname + '?s=' + _b64url(datos.join('|'));
+}
+
+function leerEnlaceConexion() {
+  try {
+    var m = /[?&]s=([^&]+)/.exec(location.search);
+    if (!m) { return null; }
+    var p = _deB64url(decodeURIComponent(m[1])).split('|');
+    if (p.length < 2 || !p[0] || !p[1]) { return null; }
+    return { url: p[0], token: p[1], usuario: p[2] || '' };
+  } catch (e) { return null; }
+}
+
+function _limpiarDireccion() {
+  try {
+    if (history.replaceState) {
+      history.replaceState({}, '', location.pathname);
+    }
+  } catch (e) { /* nada */ }
 }
 
 /* ------------------------------------------------------------- transporte */
@@ -2146,6 +2184,38 @@ function conectarEventos() {
       return cargarEventos().then(pintarAjustes);
     });
   });
+  $('#btn-enlace').addEventListener('click', function () {
+    if (!estado.url || !estado.token) {
+      aviso('Primero conecte esta app con su hoja.', 'mal'); return;
+    }
+    var enlace = crearEnlaceConexion(false);
+    abrirHoja('Enlace para conectar otro teléfono',
+      '<p class="nota" style="margin-top:0">Mándele este enlace a la persona. ' +
+      'Al abrirlo en su teléfono, la app queda conectada sola: no tiene que ' +
+      'escribir la dirección ni el token.</p>' +
+      '<textarea id="enlace-txt" rows="5" style="width:100%;font-size:12px;' +
+      'padding:11px;border:1px solid #D9C56A;border-radius:11px;' +
+      'background:#FFFDF2;word-break:break-all">' + esc(enlace) + '</textarea>' +
+      '<button type="button" class="btn-primario" id="enlace-copiar">' +
+      'Copiar el enlace</button>' +
+      '<p class="nota"><strong>Trátelo como una contraseña.</strong> Quien ' +
+      'tenga este enlace entra a sus datos. Mándelo por un mensaje directo, ' +
+      'no lo publique en ningún grupo ni página.</p>');
+    $('#enlace-copiar').addEventListener('click', function () {
+      var ta = $('#enlace-txt');
+      ta.select();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(ta.value)
+          .then(function () { aviso('Enlace copiado.', 'bien'); })
+          .catch(function () { aviso('Selecciónelo y cópielo a mano.', 'mal'); });
+        return;
+      }
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      aviso(ok ? 'Enlace copiado.' : 'Selecciónelo y cópielo a mano.',
+            ok ? 'bien' : 'mal');
+    });
+  });
   $('#btn-actualizar').addEventListener('click', forzarActualizacion);
   $('#btn-limpiar').addEventListener('click', function () {
     if (estado.cola.length &&
@@ -2302,6 +2372,30 @@ function arrancar() {
   estado.cola = leerLS(LS.cola, []);
   estado.sync = leerLS(LS.fecha, '');
 
+  /* Conexion automatica, por orden de prioridad:
+       1. lo que ya este guardado en este telefono
+       2. un enlace de conexion (?s=...)
+       3. las credenciales incrustadas en config.js            */
+  var autoconectado = '';
+  if (!estado.url || !estado.token) {
+    var porEnlace = leerEnlaceConexion();
+    var inc = window.SEV_CONFIG || null;
+    var fuente = porEnlace ||
+      (inc && inc.url && inc.token
+        ? { url: inc.url, token: inc.token, usuario: inc.usuario || '' }
+        : null);
+    if (fuente) {
+      estado.url = fuente.url;
+      estado.token = fuente.token;
+      if (fuente.usuario && !estado.usuario) { estado.usuario = fuente.usuario; }
+      estado.demo = false;
+      guardarLS(LS.cfg, { url: estado.url, token: estado.token,
+                          usuario: estado.usuario, demo: false });
+      autoconectado = porEnlace ? 'enlace' : 'incrustada';
+    }
+  }
+  if (leerEnlaceConexion()) { _limpiarDireccion(); }
+
   /* Sin configurar NO se activa la demostración sola: se lleva al usuario a
      Ajustes. Antes arrancaba en demo y la gente creía estar guardando en su
      hoja cuando en realidad era una simulación. */
@@ -2315,6 +2409,12 @@ function arrancar() {
   pintarAjustes();
 
   $('#splash').classList.add('oculto');
+
+  if (autoconectado) {
+    aviso(autoconectado === 'enlace'
+      ? 'Conectado con su hoja. Ya no hace falta escribir nada más.'
+      : 'Conectado automáticamente con su hoja.', 'bien');
+  }
 
   if (sinConfigurar) {
     ir('ajustes');
