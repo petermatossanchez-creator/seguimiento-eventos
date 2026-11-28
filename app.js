@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '3.3.0';
+var VERSION = '3.3.1';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -1776,13 +1776,18 @@ function cargarCatalogo(forzar) {
 
 /* --------------------------------------------------------------- AJUSTES */
 var CAMPOS_NEGOCIO = [
-  ['negocio', 'Nombre del negocio', 'Bocadillos Rich Taste'],
-  ['subtitulo', 'Linea de servicios', 'CATERING - PICADERAS - BUFFET - EVENTOS'],
-  ['rnc', 'RNC del negocio (sale en la cotizacion)', '1-31-00000-0'],
-  ['telefono', 'Telefono de cotizaciones', '829-000-0000'],
-  ['instagram', 'Instagram', '@sucuenta'],
-  ['documento', 'Titulo del documento', 'COTIZACION / FACTURA'],
-  ['leyenda_fiscal', 'Linea bajo el titulo', 'CON COMPROBANTE FISCAL (NCF)']
+  ['negocio', 'Nombre del negocio — arriba, en verde',
+   'Bocadillos Rich Taste'],
+  ['subtitulo', 'Linea de servicios — debajo del nombre',
+   'CATERING - PICADERAS - BUFFET - EVENTOS'],
+  ['rnc', 'RNC del negocio — se imprime como «RNC: ...»',
+   'Solo el numero, sin escribir RNC'],
+  ['telefono', 'Telefono de cotizaciones — pie de pagina', '829-000-0000'],
+  ['instagram', 'Instagram — pie de pagina', '@sucuenta'],
+  ['documento', 'Titulo del documento — arriba a la derecha',
+   'COTIZACION / FACTURA'],
+  ['leyenda_fiscal', 'Leyenda fiscal — debajo del titulo, a la derecha',
+   'CON COMPROBANTE FISCAL (NCF)']
 ];
 
 function pintarNegocio() {

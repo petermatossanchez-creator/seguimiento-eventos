@@ -110,7 +110,9 @@ var PDF = (function () {
       y += (lineasS.length - 1) * (tamS + 2.5) + 13;
     }
     if (d.rnc) {
-      txt(doc, 'RNC: ' + d.rnc, xIzq, Math.min(y, 124),
+      /* Si en Ajustes escribieron "RNC 402..." no se repite la etiqueta. */
+      var soloRnc = String(d.rnc).replace(/^\s*(rnc|r\.n\.c\.)\s*[:.-]?\s*/i, '');
+      txt(doc, 'RNC: ' + soloRnc, xIzq, Math.min(y, 124),
           { tam: 8.5, peso: 'bold', color: GRIS });
     }
 
