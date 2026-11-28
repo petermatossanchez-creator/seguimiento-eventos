@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '3.0.0';
+var VERSION = '3.0.1';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -908,8 +908,8 @@ function hojaReceta(cod) {
       fin('Rendimiento', num(r.rendimiento_base) + ' ' + esc(r.unidad_rendimiento)) +
       fin('Categoria', esc(r.categoria)) +
       fin('Costo de la receta', dinero(total)) +
-      fin('Costo por ' + esc(String(r.unidad_rendimiento).toLowerCase()
-          .replace(/s$/, '')), dinero(r.costo_unitario)) +
+      fin('Costo unitario', dinero(r.costo_unitario) + ' / ' +
+          esc(String(r.unidad_rendimiento).toLowerCase())) +
       fin('Precio de venta sugerido', dinero(r.precio_sugerido), 'bueno', true) +
     '</div>' +
     (editable
