@@ -1,0 +1,1337 @@
+/* =========================================================================
+   SEGUIMIENTO DE EVENTOS  -  Picaderas y Buffets
+   La hoja de calculo de Google es el servidor; esta app es solo la interfaz.
+   ========================================================================= */
+'use strict';
+
+var VERSION = '1.0.0';
+
+var LS = {
+  cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
+  cola: 'sev.cola', fecha: 'sev.sync'
+};
+
+/* Escrituras que se pueden guardar como pendientes sin conexion: todas
+   apuntan a un registro que ya existe en el servidor. Crear o borrar un
+   evento siempre exige conexion, para no generar identificadores locales
+   que despues no cuadren con la hoja. */
+var ENCOLABLES = ['checklist.marcar', 'checklist.crear', 'consumos.crear',
+                  'consumos.borrar', 'eventos.estado', 'eventos.actualizar'];
+
+var estado = {
+  url: '', token: '', usuario: '', demo: false,
+  catalogo: null, eventos: [], cola: [], sync: '',
+  vista: 'panel', detalle: null, tab: 'checklist',
+  filtro: '', buscar: '', catTab: 'recetas', cargando: false
+};
+
+/* ---------------------------------------------------------------- utiles */
+function $(s, r) { return (r || document).querySelector(s); }
+function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+var fmtDOP = null;
+try {
+  fmtDOP = new Intl.NumberFormat('es-DO', {
+    style: 'currency', currency: 'DOP', minimumFractionDigits: 2
+  });
+} catch (e) { fmtDOP = null; }
+
+function dinero(n) {
+  n = Number(n) || 0;
+  if (fmtDOP) { return fmtDOP.format(n); }
+  return 'RD$' + n.toFixed(2);
+}
+function dinero0(n) {
+  n = Number(n) || 0;
+  return 'RD$' + Math.round(n).toLocaleString('es-DO');
+}
+function pct(n) {
+  if (n === '' || n === null || n === undefined || isNaN(n)) { return '—'; }
+  return (Number(n) * 100).toFixed(1).replace('.', ',') + '%';
+}
+function num(v) { var n = Number(String(v === undefined ? '' : v).replace(/,/g, '')); return isNaN(n) ? 0 : n; }
+
+function fecha(iso) {
+  if (!iso) { return '—'; }
+  var p = String(iso).substring(0, 10).split('-');
+  if (p.length !== 3) { return String(iso); }
+  return p[2] + '/' + p[1] + '/' + p[0];
+}
+function hoyISO() {
+  var d = new Date();
+  return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) +
+         '-' + ('0' + d.getDate()).slice(-2);
+}
+function diasDesdeHoy(iso) {
+  if (!iso) { return null; }
+  var a = new Date(hoyISO() + 'T00:00:00');
+  var b = new Date(String(iso).substring(0, 10) + 'T00:00:00');
+  if (isNaN(b.getTime())) { return null; }
+  return Math.round((b - a) / 86400000);
+}
+function claseEstado(e) {
+  var m = {
+    'Cotizado': 'e-cotizado', 'Confirmado': 'e-confirmado',
+    'En produccion': 'e-produccion', 'Montado': 'e-montado',
+    'Entregado': 'e-entregado', 'Cobrado': 'e-cobrado',
+    'Cancelado': 'e-cancelado'
+  };
+  return m[e] || 'e-cotizado';
+}
+
+function leerLS(k, pordefecto) {
+  try {
+    var v = localStorage.getItem(k);
+    return v ? JSON.parse(v) : pordefecto;
+  } catch (e) { return pordefecto; }
+}
+function guardarLS(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* sin espacio */ }
+}
+
+var avisoT = null;
+function aviso(msg, tipo) {
+  var el = $('#aviso');
+  el.textContent = msg;
+  el.className = 'aviso' + (tipo ? ' ' + tipo : '');
+  clearTimeout(avisoT);
+  avisoT = setTimeout(function () { el.className = 'aviso oculto'; }, 3600);
+}
+
+/* ------------------------------------------------------------- transporte */
+function esFalloDeRed(err) {
+  var m = String(err && err.message ? err.message : err).toLowerCase();
+  return !navigator.onLine || m.indexOf('failed to fetch') >= 0 ||
+         m.indexOf('networkerror') >= 0 || m.indexOf('load failed') >= 0 ||
+         m.indexOf('tiempo de espera') >= 0;
+}
+
+function api(accion, extra) {
+  if (estado.demo) { return demoApi(accion, extra || {}); }
+  if (!estado.url || !estado.token) {
+    return Promise.reject(new Error('Falta configurar la URL y el token en Ajustes.'));
+  }
+  var cuerpo = { accion: accion, token: estado.token, usuario: estado.usuario || '' };
+  var ex = extra || {};
+  for (var k in ex) { if (Object.prototype.hasOwnProperty.call(ex, k)) { cuerpo[k] = ex[k]; } }
+
+  var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var reloj = setTimeout(function () { if (ctrl) { ctrl.abort(); } }, 45000);
+
+  /* Content-Type text/plain a proposito: evita la peticion previa CORS,
+     que las aplicaciones web de Apps Script no saben atender. */
+  return fetch(estado.url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify(cuerpo),
+    redirect: 'follow',
+    signal: ctrl ? ctrl.signal : undefined
+  }).then(function (r) {
+    clearTimeout(reloj);
+    if (!r.ok) { throw new Error('El servidor respondio ' + r.status + '.'); }
+    return r.text();
+  }).then(function (t) {
+    var d;
+    try { d = JSON.parse(t); }
+    catch (e) {
+      throw new Error('Respuesta no valida. Revise que la implementacion este ' +
+                      'publicada con acceso para "Cualquier persona".');
+    }
+    if (!d.ok) { throw new Error(d.error || 'Error del servidor.'); }
+    return d.datos;
+  }).catch(function (e) {
+    clearTimeout(reloj);
+    if (e && e.name === 'AbortError') {
+      throw new Error('Se agoto el tiempo de espera del servidor.');
+    }
+    throw e;
+  });
+}
+
+/* Escritura con cola: si no hay red y la accion lo permite, queda pendiente. */
+function escribir(accion, extra, resumen) {
+  return api(accion, extra).catch(function (err) {
+    if (esFalloDeRed(err) && ENCOLABLES.indexOf(accion) >= 0 && !estado.demo) {
+      estado.cola.push({
+        accion: accion, extra: extra, resumen: resumen || accion,
+        ts: new Date().toISOString()
+      });
+      guardarLS(LS.cola, estado.cola);
+      pintarChip();
+      var e2 = new Error('PENDIENTE');
+      e2.pendiente = true;
+      throw e2;
+    }
+    throw err;
+  });
+}
+
+function sincronizar() {
+  if (!estado.cola.length || estado.demo) { return Promise.resolve(0); }
+  if (!navigator.onLine) { return Promise.resolve(0); }
+  var enviados = 0;
+  function paso() {
+    if (!estado.cola.length) { return Promise.resolve(); }
+    var t = estado.cola[0];
+    return api(t.accion, t.extra).then(function () {
+      estado.cola.shift();
+      guardarLS(LS.cola, estado.cola);
+      enviados++;
+      return paso();
+    }).catch(function (err) {
+      if (esFalloDeRed(err)) { return; }        // se reintenta mas tarde
+      estado.cola.shift();                       // dato rechazado: no insistir
+      guardarLS(LS.cola, estado.cola);
+      aviso('Un pendiente fue rechazado: ' + err.message, 'mal');
+      return paso();
+    });
+  }
+  return paso().then(function () {
+    pintarChip();
+    return enviados;
+  });
+}
+
+/* ------------------------------------------------------------ navegacion */
+var TITULOS = {
+  panel: 'Panel', eventos: 'Eventos', nuevo: 'Nuevo evento',
+  catalogo: 'Catálogo', ajustes: 'Ajustes', detalle: 'Ficha del evento'
+};
+
+function ir(vista) {
+  estado.vista = vista;
+  $$('.vista').forEach(function (s) { s.classList.remove('activa'); });
+  var v = $('#v-' + vista);
+  if (v) { v.classList.add('activa'); }
+  $('#titulo').textContent = TITULOS[vista] || '';
+  $('#btn-atras').hidden = (vista !== 'detalle');
+  $$('#barra-inf button').forEach(function (b) {
+    b.classList.toggle('activa', b.dataset.vista === vista);
+  });
+  window.scrollTo(0, 0);
+}
+
+function pintarChip() {
+  var c = $('#chip-con');
+  if (estado.demo) { c.textContent = 'DEMO'; c.className = 'chip demo'; return; }
+  if (!estado.url || !estado.token) { c.textContent = 'Sin configurar'; c.className = 'chip off'; return; }
+  if (estado.cola.length) {
+    c.textContent = estado.cola.length + ' pendiente' + (estado.cola.length > 1 ? 's' : '');
+    c.className = 'chip pend'; return;
+  }
+  if (!navigator.onLine) { c.textContent = 'Sin conexión'; c.className = 'chip off'; return; }
+  c.textContent = estado.cargando ? 'Actualizando…' : 'En línea';
+  c.className = 'chip';
+}
+
+/* ----------------------------------------------------------------- PANEL */
+function kpisDe(eventos) {
+  var vivos = eventos.filter(function (e) { return e.estado !== 'Cancelado'; });
+  var suma = function (a, c) { return function (t, x) { return t + num(x[c]); }; };
+  var precio = vivos.reduce(suma(0, 'precio_cotizado'), 0);
+  var costoC = vivos.reduce(suma(0, 'costo_cotizado'), 0);
+  var cerrados = vivos.filter(function (e) {
+    return ['Entregado', 'Cobrado'].indexOf(e.estado) >= 0;
+  });
+  var pCer = cerrados.reduce(suma(0, 'precio_cotizado'), 0);
+  var cReal = cerrados.reduce(suma(0, 'costo_real'), 0);
+  return {
+    total: eventos.length,
+    proximos: vivos.filter(function (e) {
+      var d = diasDesdeHoy(e.fecha_evento);
+      return d !== null && d >= 0 &&
+             ['Cotizado', 'Confirmado', 'En produccion', 'Montado'].indexOf(e.estado) >= 0;
+    }).length,
+    precio: precio, costoC: costoC,
+    margenC: precio > 0 ? (precio - costoC) / precio : null,
+    margenR: pCer > 0 ? (pCer - cReal) / pCer : null,
+    cerrados: cerrados.length,
+    desvios: vivos.filter(function (e) { return e.alerta_desvio; }).length,
+    sinConsumos: vivos.filter(function (e) { return e.alerta_sin_consumos; }).length
+  };
+}
+
+function pintarPanel() {
+  var k = kpisDe(estado.eventos);
+  var malMargen = (k.margenR !== null && k.margenC !== null && k.margenR < k.margenC - 0.005);
+  $('#panel-kpis').innerHTML = [
+    tarjetaKpi('Eventos próximos', k.proximos, 'Confirmados o en producción'),
+    tarjetaKpi('Eventos registrados', k.total, 'En toda la hoja'),
+    tarjetaKpi('Ventas cotizadas', dinero0(k.precio), 'Eventos no cancelados', '', true),
+    tarjetaKpi('Margen cotizado', pct(k.margenC), 'Según lo presupuestado'),
+    tarjetaKpi('Margen real cerrado', pct(k.margenR),
+               k.cerrados + ' evento(s) entregados o cobrados',
+               malMargen ? 'malo' : (k.margenR !== null ? 'bueno' : '')),
+    tarjetaKpi('Eventos con desvío', k.desvios, 'Costo real sobre lo cotizado',
+               k.desvios ? 'malo' : 'bueno')
+  ].join('');
+
+  var prox = estado.eventos.filter(function (e) {
+    var d = diasDesdeHoy(e.fecha_evento);
+    return e.estado !== 'Cancelado' && d !== null && d >= -1;
+  }).sort(function (a, b) {
+    return String(a.fecha_evento).localeCompare(String(b.fecha_evento));
+  }).slice(0, 6);
+  $('#panel-proximos').innerHTML = prox.length
+    ? prox.map(itemEvento).join('')
+    : '<p class="vacio">No hay eventos próximos.</p>';
+
+  var av = [];
+  if (!estado.url && !estado.demo) {
+    av.push(linea('grave', 'Todavía no ha configurado la conexión. Vaya a Ajustes.'));
+  }
+  if (estado.cola.length) {
+    av.push(linea('', estado.cola.length + ' cambio(s) esperan conexión para enviarse.'));
+  }
+  if (k.desvios) {
+    av.push(linea('grave', k.desvios + ' evento(s) gastaron más de lo cotizado.'));
+  }
+  if (k.sinConsumos) {
+    av.push(linea('', k.sinConsumos + ' evento(s) ya entregados no tienen consumos registrados: su margen real no se puede calcular.'));
+  }
+  if (malMargen) {
+    av.push(linea('grave', 'El margen real de los eventos cerrados (' + pct(k.margenR) +
+                  ') está por debajo del cotizado (' + pct(k.margenC) + ').'));
+  }
+  if (!av.length) { av.push(linea('bien', 'Sin avisos: el seguimiento está al día.')); }
+  $('#panel-avisos').innerHTML = av.join('');
+
+  var cat = estado.catalogo;
+  $('#panel-catalogo').textContent = cat
+    ? ('Catálogo en memoria: ' + (cat.recetas || []).length + ' recetas y ' +
+       (cat.insumos || []).length + ' insumos.' +
+       (estado.sync ? ' Última actualización: ' + estado.sync : ''))
+    : 'Catálogo no cargado todavía.';
+}
+
+function tarjetaKpi(et, vl, sub, clase, ancho) {
+  return '<div class="kpi ' + (clase || '') + (ancho ? ' ancho' : '') + '">' +
+         '<div class="et">' + esc(et) + '</div>' +
+         '<div class="vl">' + esc(vl) + '</div>' +
+         '<div class="sub">' + esc(sub) + '</div></div>';
+}
+function linea(clase, txt) {
+  return '<div class="alerta-linea ' + clase + '">' + esc(txt) + '</div>';
+}
+
+/* --------------------------------------------------------------- EVENTOS */
+function itemEvento(e) {
+  var d = diasDesdeHoy(e.fecha_evento);
+  var cuando = d === 0 ? 'Hoy' : (d === 1 ? 'Mañana'
+            : (d !== null && d > 1 ? 'En ' + d + ' días'
+            : (d !== null && d < 0 ? 'Hace ' + Math.abs(d) + ' días' : '')));
+  var avance = Math.round(num(e.avance) * 100);
+  var cerrado = ['Entregado', 'Cobrado'].indexOf(e.estado) >= 0;
+  var margen = (cerrado && num(e.precio_cotizado) > 0 && num(e.costo_real) > 0)
+    ? pct(e.margen_real) : pct(e.margen_cotizado);
+  var margenMalo = cerrado && num(e.costo_real) > 0 &&
+                   num(e.margen_real) < num(e.margen_cotizado) - 0.005;
+  return '<button class="item" data-id="' + esc(e.id) + '">' +
+    '<div class="item-sup"><span class="item-num">' + esc(e.numero || '') + '</span>' +
+      '<span class="etiqueta ' + claseEstado(e.estado) + '">' + esc(e.estado) + '</span>' +
+      (e.alerta_desvio ? '<span class="etiqueta e-cancelado" style="background:var(--mal-cl);color:var(--mal)">desvío</span>' : '') +
+    '</div>' +
+    '<div class="item-tit">' + esc(e.cliente) + '</div>' +
+    '<div class="item-sub">' + esc(fecha(e.fecha_evento)) +
+      (cuando ? ' · ' + esc(cuando) : '') +
+      (num(e.personas) ? ' · ' + num(e.personas) + ' pers.' : '') +
+      (e.lugar ? ' · ' + esc(e.lugar) : '') + '</div>' +
+    '<div class="item-pie">' +
+      '<span class="barra"><i style="width:' + avance + '%"></i></span>' +
+      '<span class="mini">' + num(e.tareas_hechas) + '/' + num(e.tareas_total) + '</span>' +
+      '<span class="mini" style="font-weight:700;color:' +
+        (margenMalo ? 'var(--mal)' : 'var(--verde)') + '">' + esc(margen) + '</span>' +
+    '</div></button>';
+}
+
+function pintarEventos() {
+  var ESTADOS = (estado.catalogo && estado.catalogo.estados) ||
+    ['Cotizado', 'Confirmado', 'En produccion', 'Montado', 'Entregado', 'Cobrado', 'Cancelado'];
+  $('#filtros').innerHTML = ['<button class="pastilla' + (estado.filtro ? '' : ' activa') +
+      '" data-f="">Todos</button>']
+    .concat(ESTADOS.map(function (s) {
+      return '<button class="pastilla' + (estado.filtro === s ? ' activa' : '') +
+             '" data-f="' + esc(s) + '">' + esc(s) + '</button>';
+    })).join('');
+
+  var q = estado.buscar.toLowerCase();
+  var lista = estado.eventos.filter(function (e) {
+    if (estado.filtro && e.estado !== estado.filtro) { return false; }
+    if (!q) { return true; }
+    return (String(e.cliente) + ' ' + String(e.numero) + ' ' + String(e.lugar) + ' ' +
+            String(e.descripcion)).toLowerCase().indexOf(q) >= 0;
+  });
+  $('#lista-eventos').innerHTML = lista.length
+    ? lista.map(itemEvento).join('')
+    : '<p class="vacio">No hay eventos que coincidan.</p>';
+}
+
+/* -------------------------------------------------------------- CATALOGO */
+function pintarCatalogo() {
+  var cat = estado.catalogo;
+  var cont = $('#lista-catalogo');
+  if (!cat) {
+    cont.innerHTML = '<p class="vacio">Catálogo no cargado. Use «Recargar catálogo» en Ajustes.</p>';
+    return;
+  }
+  var q = ($('#buscar-cat').value || '').toLowerCase();
+  var html;
+  if (estado.catTab === 'recetas') {
+    var r = (cat.recetas || []).filter(function (x) {
+      return !q || (String(x.nombre) + ' ' + String(x.cod) + ' ' +
+                    String(x.categoria)).toLowerCase().indexOf(q) >= 0;
+    });
+    html = r.map(function (x) {
+      return '<div class="reng"><div class="cuerpo">' +
+        '<div class="t">' + esc(x.nombre) + '</div>' +
+        '<div class="s">' + esc(x.cod) + ' · ' + esc(x.categoria) +
+          ' · rinde ' + num(x.rendimiento_base) + ' ' + esc(x.unidad_rendimiento) +
+          ' · costo ' + dinero(x.costo_unitario) + '</div></div>' +
+        '<div class="m">' + dinero(x.precio_sugerido) + '</div></div>';
+    }).join('');
+    if (r.length) {
+      html = '<p class="nota" style="margin-bottom:4px">A la derecha, el precio de venta sugerido por ' +
+             'unidad de rendimiento, con el margen objetivo ya aplicado.</p>' + html;
+    }
+  } else {
+    var i = (cat.insumos || []).filter(function (x) {
+      return !q || (String(x.nombre) + ' ' + String(x.cod) + ' ' +
+                    String(x.categoria)).toLowerCase().indexOf(q) >= 0;
+    });
+    html = i.map(function (x) {
+      return '<div class="reng"><div class="cuerpo">' +
+        '<div class="t">' + esc(x.nombre) + '</div>' +
+        '<div class="s">' + esc(x.cod) + ' · ' + esc(x.categoria) +
+          ' · compra ' + dinero(x.costo_vigente) + ' / ' + esc(x.unidad) +
+          ' · merma ' + pct(x.merma) + '</div></div>' +
+        '<div class="m">' + dinero(x.costo_neto) + '</div></div>';
+    }).join('');
+    if (i.length) {
+      html = '<p class="nota" style="margin-bottom:4px">A la derecha, el costo neto aprovechable: ' +
+             'lo que de verdad cuesta cada unidad útil después de la merma.</p>' + html;
+    }
+  }
+  cont.innerHTML = html || '<p class="vacio">Sin resultados.</p>';
+}
+
+/* --------------------------------------------------------------- DETALLE */
+function abrirDetalle(id) {
+  ir('detalle');
+  $('#detalle-cab').innerHTML = '<p class="vacio">Cargando la ficha…</p>';
+  $('#detalle-finanzas').innerHTML = '';
+  $('#detalle-cuerpo').innerHTML = '';
+  estado.cargando = true; pintarChip();
+  api('eventos.obtener', { id: id }).then(function (d) {
+    estado.detalle = d;
+    estado.tab = 'checklist';
+    pintarDetalle();
+  }).catch(function (err) {
+    $('#detalle-cab').innerHTML = '<p class="vacio">No se pudo abrir la ficha.<br>' +
+                                  esc(err.message) + '</p>';
+  }).then(function () { estado.cargando = false; pintarChip(); });
+}
+
+function pintarDetalle() {
+  var d = estado.detalle;
+  if (!d) { return; }
+  var e = d.evento;
+  var ESTADOS = (estado.catalogo && estado.catalogo.estados) ||
+    ['Cotizado', 'Confirmado', 'En produccion', 'Montado', 'Entregado', 'Cobrado', 'Cancelado'];
+
+  $('#detalle-cab').innerHTML = '<div class="cab-evento">' +
+    '<div class="num">' + esc(e.numero || '') + ' · ' + esc(e.tipo || '') + '</div>' +
+    '<h2>' + esc(e.cliente) + '</h2>' +
+    '<div class="meta">' + esc(fecha(e.fecha_evento)) +
+      (e.hora ? ' · ' + esc(e.hora) : '') +
+      (num(e.personas) ? ' · ' + num(e.personas) + ' personas' : '') +
+      (e.lugar ? '<br>' + esc(e.lugar) : '') +
+      (e.contacto ? '<br>' + esc(e.contacto) : '') +
+      (e.descripcion ? '<br>' + esc(e.descripcion) : '') + '</div>' +
+    '<select id="sel-estado">' + ESTADOS.map(function (s) {
+      return '<option value="' + esc(s) + '"' + (s === e.estado ? ' selected' : '') +
+             '>' + esc(s) + '</option>';
+    }).join('') + '</select></div>';
+
+  var cR = num(e.costo_real), cC = num(e.costo_cotizado), p = num(e.precio_cotizado);
+  var cerrado = ['Entregado', 'Cobrado'].indexOf(e.estado) >= 0;
+  var desvioMalo = cC > 0 && cR > cC;
+  var margenMalo = cerrado && cR > 0 && p > 0 &&
+                   num(e.margen_real) < num(e.margen_cotizado) - 0.005;
+  /* Mientras el evento no esté cerrado, el costo real está incompleto por
+     definición: se muestra como provisional para no leerlo como resultado. */
+  var provisional = !cerrado;
+  $('#detalle-finanzas').innerHTML = '<div class="finanzas">' +
+    fin('Precio cotizado', dinero0(p)) +
+    fin('Costo cotizado', dinero0(cC)) +
+    fin('Costo real registrado', cR ? dinero0(cR) : '—',
+        desvioMalo ? 'malo' : (cR && cerrado ? 'bueno' : '')) +
+    fin(provisional ? 'Falta por gastar' : 'Desvío',
+        cC > 0
+          ? (provisional
+              ? dinero0(Math.max(cC - cR, 0)) + ' del presupuesto'
+              : (cR > cC ? '+' : '') + dinero0(cR - cC) + ' (' + pct(e.desvio_pct) + ')')
+          : '—',
+        desvioMalo ? 'malo' : '') +
+    fin('Margen cotizado', pct(e.margen_cotizado)) +
+    fin(provisional ? 'Margen provisional' : 'Margen real',
+        cR ? pct(e.margen_real) : '—',
+        margenMalo ? 'malo' : (cR && cerrado ? 'bueno' : '')) +
+    fin('Avance del checklist', num(e.tareas_hechas) + ' de ' + num(e.tareas_total) +
+        ' (' + Math.round(num(e.avance) * 100) + '%)', '', true) +
+    '</div>' +
+    (provisional && cR > 0
+      ? linea('', 'Margen provisional: solo cuenta los ' + num(e.consumos_registrados) +
+              ' consumo(s) ya registrados. Será el margen real cuando el evento ' +
+              'pase a Entregado o Cobrado con todos sus gastos cargados.')
+      : '') +
+    (e.alerta_sin_consumos
+      ? linea('grave', 'Este evento está ' + e.estado.toLowerCase() +
+              ' pero no tiene ningún consumo registrado: su margen real no se puede calcular.')
+      : '') +
+    (desvioMalo
+      ? linea('grave', 'El costo real ya supera lo cotizado en ' + dinero0(cR - cC) + '.')
+      : '');
+
+  $$('#detalle-pestanas .pastilla').forEach(function (b) {
+    b.classList.toggle('activa', b.dataset.tab === estado.tab);
+  });
+  pintarPestana();
+}
+
+function fin(et, vl, clase, ancho) {
+  return '<div class="fin ' + (clase || '') + (ancho ? ' ancho' : '') + '">' +
+         '<div class="et">' + esc(et) + '</div>' +
+         '<div class="vl">' + esc(vl) + '</div></div>';
+}
+
+function pintarPestana() {
+  var d = estado.detalle, cuerpo = $('#detalle-cuerpo');
+  if (!d) { return; }
+
+  if (estado.tab === 'checklist') {
+    var t = d.checklist || [];
+    cuerpo.innerHTML = '<div class="lista">' +
+      (t.length ? t.map(function (x) {
+        var ok = String(x.hecho).toUpperCase() === 'SI';
+        return '<label class="tarea' + (ok ? ' lista-ok' : '') + '">' +
+          '<input type="checkbox" data-tarea="' + esc(x.id) + '"' + (ok ? ' checked' : '') + '>' +
+          '<span class="tx">' + esc(x.tarea) +
+          (ok && x.hecho_por ? '<span class="quien">' + esc(x.hecho_por) + ' · ' +
+             esc(String(x.hecho_en || '').replace('T', ' ')) + '</span>' : '') +
+          '</span></label>';
+      }).join('') : '<p class="vacio">Sin tareas. Agregue la primera.</p>') +
+      '</div><button class="btn-secundario" id="btn-nueva-tarea">Agregar tarea</button>';
+
+  } else if (estado.tab === 'consumos') {
+    var c = d.consumos || [];
+    var total = c.reduce(function (a, x) { return a + num(x.total); }, 0);
+    cuerpo.innerHTML =
+      '<button class="btn-primario" id="btn-nuevo-consumo" style="margin-top:0">Registrar consumo</button>' +
+      (c.length ? '<div class="total-linea" style="margin:11px 0"><span>Costo real acumulado</span>' +
+          '<span>' + dinero(total) + '</span></div>' : '') +
+      '<div class="lista">' + (c.length ? c.map(function (x) {
+        return '<div class="reng"><div class="cuerpo">' +
+          '<div class="t">' + esc(x.descripcion || x.cod) + '</div>' +
+          '<div class="s">' + esc(x.tipo) +
+            (num(x.cantidad) ? ' · ' + num(x.cantidad) + ' ' + esc(x.unidad || '') +
+              ' × ' + dinero(x.costo_unitario) : '') +
+            (x.registrado_por ? ' · ' + esc(x.registrado_por) : '') + '</div></div>' +
+          '<div class="m">' + dinero(x.total) + '</div>' +
+          '<button class="x" data-borrar-consumo="' + esc(x.id) + '" aria-label="Borrar">&#10005;</button>' +
+          '</div>';
+      }).join('') : '<p class="vacio">Todavía no hay consumos. Sin ellos no se puede ' +
+                    'calcular el margen real de este evento.</p>') + '</div>';
+
+  } else {
+    var l = d.lineas || [];
+    var t2 = l.reduce(function (a, x) { return a + num(x.total); }, 0);
+    cuerpo.innerHTML = '<p class="nota" style="margin-bottom:9px">Lo que se le cotizó al ' +
+      'cliente. Viene del Excel y no se modifica desde la app.</p>' +
+      '<div class="lista">' + (l.length ? l.map(function (x) {
+        return '<div class="reng"><div class="cuerpo">' +
+          '<div class="t">' + esc(x.descripcion) + '</div>' +
+          '<div class="s">' + num(x.cantidad) + ' ' + esc(x.unidad || '') +
+            ' × ' + dinero(x.precio_unitario) +
+            (x.cod_receta ? ' · ' + esc(x.cod_receta) : '') + '</div></div>' +
+          '<div class="m">' + dinero(x.total) + '</div></div>';
+      }).join('') : '<p class="vacio">No se registraron las líneas de la cotización.</p>') +
+      '</div>' + (l.length ? '<div class="total-linea" style="margin-top:11px">' +
+        '<span>Total cotizado al cliente</span><span>' + dinero(t2) + '</span></div>' : '');
+  }
+}
+
+/* ----------------------------------------------------------- hoja inferior */
+function abrirHoja(titulo, html) {
+  $('#hoja-titulo').textContent = titulo;
+  $('#hoja-cuerpo').innerHTML = html;
+  $('#hoja').classList.remove('oculta');
+  $('#velo').classList.remove('oculto');
+}
+function cerrarHoja() {
+  $('#hoja').classList.add('oculta');
+  $('#velo').classList.add('oculto');
+}
+
+function hojaConsumo() {
+  var ins = (estado.catalogo && estado.catalogo.insumos) || [];
+  var tipos = (estado.catalogo && estado.catalogo.tipos_consumo) ||
+    ['Insumo', 'Mano de obra', 'Transporte', 'Empaques', 'Alquiler', 'Otro'];
+  abrirHoja('Registrar consumo real',
+    '<form id="form-consumo">' +
+    '<label>Tipo de costo<select name="tipo">' +
+      tipos.map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') +
+    '</select></label>' +
+    '<label>Tomar del catálogo<select name="cod"><option value="">— escribir a mano —</option>' +
+      ins.map(function (x) {
+        return '<option value="' + esc(x.cod) + '">' + esc(x.nombre) + ' (' +
+               dinero(x.costo_neto) + '/' + esc(x.unidad) + ')</option>';
+      }).join('') + '</select></label>' +
+    '<label>Descripción<input name="descripcion" autocomplete="off" placeholder="Qué se compró o se pagó"></label>' +
+    '<div class="fila-2">' +
+      '<label>Cantidad<input name="cantidad" type="number" step="any" min="0" inputmode="decimal" value="1"></label>' +
+      '<label>Unidad<input name="unidad" autocomplete="off" placeholder="Libra, hora…"></label>' +
+    '</div>' +
+    '<label>Costo unitario<input name="costo_unitario" type="number" step="any" min="0" inputmode="decimal" placeholder="0.00"></label>' +
+    '<p class="margen-previo" id="consumo-total">Total: RD$0.00</p>' +
+    '<button type="submit" class="btn-primario">Guardar consumo</button></form>');
+
+  var f = $('#form-consumo');
+  function recalc() {
+    $('#consumo-total').textContent = 'Total: ' +
+      dinero(num(f.cantidad.value) * num(f.costo_unitario.value));
+  }
+  f.cantidad.addEventListener('input', recalc);
+  f.costo_unitario.addEventListener('input', recalc);
+  f.cod.addEventListener('change', function () {
+    var x = ins.filter(function (y) { return y.cod === f.cod.value; })[0];
+    if (x) {
+      f.descripcion.value = x.nombre;
+      f.unidad.value = x.unidad || '';
+      f.costo_unitario.value = x.costo_neto;
+      if (f.tipo.value === 'Insumo' || true) {
+        var hay = Array.prototype.some.call(f.tipo.options, function (o) { return o.value === 'Insumo'; });
+        if (hay) { f.tipo.value = 'Insumo'; }
+      }
+      recalc();
+    }
+  });
+  f.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var cantidad = num(f.cantidad.value), cu = num(f.costo_unitario.value);
+    if (!f.descripcion.value.trim() && !f.cod.value) {
+      aviso('Escriba una descripción o elija un insumo.', 'mal'); return;
+    }
+    if (cantidad * cu <= 0) { aviso('El total no puede ser cero.', 'mal'); return; }
+    var consumo = {
+      evento_id: estado.detalle.evento.id, tipo: f.tipo.value, cod: f.cod.value,
+      descripcion: f.descripcion.value.trim() || f.cod.value,
+      cantidad: cantidad, unidad: f.unidad.value.trim(),
+      costo_unitario: cu, total: cantidad * cu
+    };
+    var btn = $('button[type=submit]', f);
+    btn.disabled = true; btn.textContent = 'Guardando…';
+    escribir('consumos.crear', { consumo: consumo }, 'Consumo: ' + consumo.descripcion)
+      .then(function () {
+        cerrarHoja();
+        aviso('Consumo registrado.', 'bien');
+        return refrescarDetalle();
+      })
+      .catch(function (err) {
+        if (err.pendiente) {
+          cerrarHoja();
+          aviso('Sin conexión: el consumo quedó pendiente de envío.');
+          /* reflejo local para que la ficha no se vea vacia */
+          estado.detalle.consumos.unshift(Object.assign({
+            id: 'local-' + Date.now(), registrado_por: estado.usuario, registrado_en: ''
+          }, consumo));
+          recalcularLocal();
+          pintarDetalle();
+          return;
+        }
+        btn.disabled = false; btn.textContent = 'Guardar consumo';
+        aviso(err.message, 'mal');
+      });
+  });
+}
+
+function hojaTarea() {
+  abrirHoja('Agregar tarea al checklist',
+    '<form id="form-tarea"><label>Tarea' +
+    '<input name="tarea" autocomplete="off" placeholder="Qué hay que hacer" required></label>' +
+    '<button type="submit" class="btn-primario">Agregar</button></form>');
+  $('#form-tarea').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var txt = ev.target.tarea.value.trim();
+    if (!txt) { return; }
+    escribir('checklist.crear',
+      { tarea: { evento_id: estado.detalle.evento.id, tarea: txt } }, 'Tarea: ' + txt)
+      .then(function () { cerrarHoja(); aviso('Tarea agregada.', 'bien'); return refrescarDetalle(); })
+      .catch(function (err) {
+        cerrarHoja();
+        aviso(err.pendiente ? 'Sin conexión: la tarea quedó pendiente.' : err.message,
+              err.pendiente ? '' : 'mal');
+      });
+  });
+}
+
+function recalcularLocal() {
+  var d = estado.detalle;
+  if (!d) { return; }
+  var cR = (d.consumos || []).reduce(function (a, x) { return a + num(x.total); }, 0);
+  var p = num(d.evento.precio_cotizado), cC = num(d.evento.costo_cotizado);
+  var hechas = (d.checklist || []).filter(function (t) {
+    return String(t.hecho).toUpperCase() === 'SI';
+  }).length;
+  d.evento.costo_real = cR;
+  d.evento.desvio_costo = cR - cC;
+  d.evento.desvio_pct = cC > 0 ? (cR - cC) / cC : 0;
+  d.evento.margen_real = p > 0 ? (p - cR) / p : 0;
+  d.evento.tareas_hechas = hechas;
+  d.evento.tareas_total = (d.checklist || []).length;
+  d.evento.avance = d.evento.tareas_total ? hechas / d.evento.tareas_total : 0;
+}
+
+function refrescarDetalle() {
+  if (estado.demo) { return abrirDetalleSilencioso(); }
+  if (!navigator.onLine) { recalcularLocal(); pintarDetalle(); return Promise.resolve(); }
+  return abrirDetalleSilencioso();
+}
+function abrirDetalleSilencioso() {
+  var id = estado.detalle && estado.detalle.evento.id;
+  if (!id) { return Promise.resolve(); }
+  return api('eventos.obtener', { id: id }).then(function (d) {
+    estado.detalle = d; pintarDetalle();
+    return cargarEventos(true);
+  }).catch(function () { recalcularLocal(); pintarDetalle(); });
+}
+
+/* ------------------------------------------------------------- CARGA DE DATOS */
+function cargarEventos(silencioso) {
+  if (!estado.demo && (!estado.url || !estado.token)) {
+    pintarPanel(); pintarEventos(); return Promise.resolve();
+  }
+  if (!silencioso) { estado.cargando = true; pintarChip(); }
+  return api('eventos.listar', {}).then(function (d) {
+    estado.eventos = d.eventos || [];
+    guardarLS(LS.ev, estado.eventos);
+    estado.sync = new Date().toLocaleString('es-DO');
+    guardarLS(LS.fecha, estado.sync);
+    pintarPanel(); pintarEventos();
+  }).catch(function (err) {
+    pintarPanel(); pintarEventos();
+    if (!silencioso) {
+      aviso(esFalloDeRed(err) ? 'Sin conexión: se muestra la última copia guardada.'
+                              : err.message, esFalloDeRed(err) ? '' : 'mal');
+    }
+  }).then(function () {
+    estado.cargando = false; pintarChip();
+  });
+}
+
+function cargarCatalogo(forzar) {
+  if (!forzar && estado.catalogo) { return Promise.resolve(); }
+  if (!estado.demo && (!estado.url || !estado.token)) { return Promise.resolve(); }
+  return api('catalogo', {}).then(function (d) {
+    estado.catalogo = d;
+    guardarLS(LS.cat, d);
+    if (forzar) { aviso('Catálogo actualizado.', 'bien'); }
+    pintarCatalogo(); pintarPanel();
+  }).catch(function (err) {
+    if (forzar) { aviso(err.message, 'mal'); }
+  });
+}
+
+/* --------------------------------------------------------------- AJUSTES */
+function pintarAjustes() {
+  var f = $('#form-ajustes');
+  f.url.value = estado.url; f.token.value = estado.token;
+  f.usuario.value = estado.usuario; f.demo.checked = estado.demo;
+  var cat = estado.catalogo;
+  $('#ajustes-cache').textContent =
+    (cat ? (cat.recetas || []).length + ' recetas y ' + (cat.insumos || []).length + ' insumos'
+         : 'Sin catálogo') +
+    ' · ' + estado.eventos.length + ' eventos en caché' +
+    ' · ' + estado.cola.length + ' cambio(s) pendiente(s)' +
+    (estado.sync ? ' · última sincronización ' + estado.sync : '');
+  $('#version-app').textContent = 'Versión ' + VERSION +
+    (estado.demo ? ' · modo demostración' : '');
+}
+
+function guardarAjustes(ev) {
+  ev.preventDefault();
+  var f = ev.target;
+  var url = f.url.value.trim();
+  if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url)) {
+    if (!confirm('La URL no tiene la forma habitual de una aplicación web de Apps Script ' +
+                 '(debe terminar en /exec). ¿La guardo de todas formas?')) { return; }
+  }
+  estado.url = url;
+  estado.token = f.token.value.trim();
+  estado.usuario = f.usuario.value.trim();
+  estado.demo = !!f.demo.checked;
+  guardarLS(LS.cfg, { url: estado.url, token: estado.token,
+                      usuario: estado.usuario, demo: estado.demo });
+  pintarChip();
+  aviso('Ajustes guardados.', 'bien');
+  cargarCatalogo(true).then(function () { return cargarEventos(); });
+}
+
+function probarConexion() {
+  var b = $('#btn-probar');
+  b.disabled = true; b.textContent = 'Probando…';
+  var url = $('#form-ajustes').url.value.trim();
+  var token = $('#form-ajustes').token.value.trim();
+  var guardadas = [estado.url, estado.token];
+  estado.url = url; estado.token = token;
+  api('ping', {})
+    .then(function () { return api('resumen', {}); })
+    .then(function (d) {
+      $('#ajustes-estado').textContent = 'Conexión correcta. La hoja tiene ' +
+        d.total_eventos + ' evento(s) y el catálogo se cargó el ' +
+        (d.version_catalogo || 'nunca') + '.';
+      aviso('Conexión correcta.', 'bien');
+    })
+    .catch(function (err) {
+      estado.url = guardadas[0]; estado.token = guardadas[1];
+      $('#ajustes-estado').textContent = 'No se pudo conectar: ' + err.message;
+      aviso('No se pudo conectar.', 'mal');
+    })
+    .then(function () { b.disabled = false; b.textContent = 'Probar conexión'; });
+}
+
+/* ----------------------------------------------------------- MODO DEMO */
+var demo = null;
+function demoInit() {
+  demo = {
+    config: { negocio: 'Sabor Criollo Picaderas & Buffet', moneda: 'RD$',
+              margen_picadera: '0.20', margen_buffet: '0.50', margen_mixto: '0.35',
+              alerta_desvio: '0.05', version_catalogo: hoyISO() },
+    estados: ['Cotizado', 'Confirmado', 'En produccion', 'Montado', 'Entregado',
+              'Cobrado', 'Cancelado'],
+    tipos_consumo: ['Insumo', 'Mano de obra', 'Transporte', 'Empaques', 'Alquiler', 'Otro'],
+    recetas: [
+      { cod: 'REC-001', nombre: 'Queso frito en cubos', categoria: 'PICADERA', tipo: 'Fritura', unidad_rendimiento: 'Porciones', rendimiento_base: 40, unidades_por_bandeja: 40, costo_unitario: 34.26, precio_sugerido: 42.83 },
+      { cod: 'REC-003', nombre: 'Chicharron de pollo', categoria: 'PICADERA', tipo: 'Fritura', unidad_rendimiento: 'Porciones', rendimiento_base: 30, unidades_por_bandeja: 30, costo_unitario: 47.19, precio_sugerido: 58.99 },
+      { cod: 'REC-006', nombre: 'Pastelitos de carne', categoria: 'PICADERA', tipo: 'Fritura', unidad_rendimiento: 'Unidades', rendimiento_base: 50, unidades_por_bandeja: 25, costo_unitario: 38.55, precio_sugerido: 48.19 },
+      { cod: 'REC-022', nombre: 'Pollo guisado', categoria: 'BUFFET', tipo: 'Guiso', unidad_rendimiento: 'Porciones', rendimiento_base: 50, unidades_por_bandeja: 50, costo_unitario: 62.92, precio_sugerido: 125.84 },
+      { cod: 'REC-020', nombre: 'Arroz blanco', categoria: 'BUFFET', tipo: 'Hervido', unidad_rendimiento: 'Porciones', rendimiento_base: 50, unidades_por_bandeja: 50, costo_unitario: 13.11, precio_sugerido: 26.22 },
+      { cod: 'REC-032', nombre: 'Flan de leche', categoria: 'BUFFET', tipo: 'Postre', unidad_rendimiento: 'Porciones', rendimiento_base: 40, unidades_por_bandeja: 40, costo_unitario: 24.63, precio_sugerido: 49.26 }
+    ],
+    insumos: [
+      { cod: 'ING-001', nombre: 'Queso de freir', categoria: 'LACTEOS', unidad: 'Libra', costo_vigente: 250, merma: 0.02, costo_neto: 255.102, proveedor: 'Lacteos del Valle' },
+      { cod: 'ING-003', nombre: 'Pechuga de pollo', categoria: 'PROTEINAS', unidad: 'Libra', costo_vigente: 138, merma: 0.06, costo_neto: 146.81, proveedor: 'Pollo Cibao' },
+      { cod: 'ING-029', nombre: 'Yuca', categoria: 'VEGETALES', unidad: 'Libra', costo_vigente: 45, merma: 0.21625, costo_neto: 57.4163, proveedor: 'Mercado Nuevo' },
+      { cod: 'ING-044', nombre: 'Aceite vegetal', categoria: 'CONDIMENTOS', unidad: 'Litro', costo_vigente: 232.4967, merma: 0.01, costo_neto: 234.8451, proveedor: 'Colmado Ramirez' },
+      { cod: 'ING-070', nombre: 'Bandeja de aluminio grande', categoria: 'EMPAQUES', unidad: 'Unidad', costo_vigente: 54, merma: 0, costo_neto: 54, proveedor: 'Desechables RD' }
+    ],
+    plantillas: [], usuarios: [{ id: 'u1', nombre: 'Demostración', rol: 'admin' }],
+    eventos: [], lineas: [], consumos: [], checklist: []
+  };
+  var d1 = new Date(); d1.setDate(d1.getDate() + 8);
+  var d2 = new Date(); d2.setDate(d2.getDate() + 22);
+  var d3 = new Date(); d3.setDate(d3.getDate() - 12);
+  var iso = function (d) {
+    return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) +
+           '-' + ('0' + d.getDate()).slice(-2);
+  };
+  demoEvento('EV-2026-001', 'Luis Fernandez', 'PICADERA', iso(d1), 60,
+             18445.87, 23057.34, 'Confirmado', 'Arroyo Hondo, Santo Domingo',
+             [['REC-001', 'Queso frito en cubos', 120, 'Porciones', 71.74],
+              ['REC-003', 'Chicharron de pollo', 90, 'Porciones', 96.07]],
+             [['Insumo', 'Queso de freir', 15, 'Libra', 255.10],
+              ['Mano de obra', 'Cocina (10 horas)', 10, 'Hora', 150]]);
+  demoEvento('EV-2026-002', 'Rosa Perez', 'BUFFET', iso(d2), 80,
+             73479.18, 146958.36, 'Cotizado', 'Salon Los Jardines',
+             [['REC-022', 'Pollo guisado', 80, 'Porciones', 184.62],
+              ['REC-020', 'Arroz blanco', 80, 'Porciones', 38.46]], []);
+  demoEvento('EV-2026-003', 'Banco del Progreso', 'PICADERA', iso(d3), 45,
+             8800, 11000, 'Cobrado', 'Oficinas del cliente',
+             [['REC-006', 'Pastelitos de carne', 50, 'Unidades', 97.80]],
+             [['Insumo', 'Compra de insumos en el mercado', 1, 'Compra', 6100],
+              ['Mano de obra', 'Cocina y entrega', 8, 'Hora', 150],
+              ['Transporte', 'Combustible y peaje', 1, 'Viaje', 900],
+              ['Empaques', 'Bandejas y desechables', 1, 'Lote', 1450]]);
+}
+
+function demoEvento(numero, cliente, tipo, fechaEv, personas, costoC, precioC,
+                    est, lugar, lineas, consumos) {
+  var id = 'd' + (demo.eventos.length + 1);
+  demo.eventos.push({
+    id: id, numero: numero, cliente: cliente, contacto: '809-555-0100', tipo: tipo,
+    descripcion: tipo === 'BUFFET' ? 'Servicio de buffet con montaje y personal'
+                                   : 'Pedido de picaderas con entrega',
+    fecha_evento: fechaEv, hora: '7:00 p.m.', lugar: lugar, personas: personas,
+    costo_cotizado: costoC, precio_cotizado: precioC, estado: est, notas: '',
+    creado_por: 'Demostración', creado_en: '', actualizado_en: ''
+  });
+  (lineas || []).forEach(function (l, i) {
+    demo.lineas.push({
+      id: id + 'l' + i, evento_id: id, cod_receta: l[0], descripcion: l[1],
+      cantidad: l[2], unidad: l[3], precio_unitario: l[4], total: l[2] * l[4]
+    });
+  });
+  (consumos || []).forEach(function (c, i) {
+    demo.consumos.push({
+      id: id + 'c' + i, evento_id: id, tipo: c[0], cod: '', descripcion: c[1],
+      cantidad: c[2], unidad: c[3], costo_unitario: c[4], total: c[2] * c[4],
+      registrado_por: 'Demostración', registrado_en: ''
+    });
+  });
+  var tareas = tipo === 'BUFFET'
+    ? ['Confirmar menu, invitados y hora', 'Confirmar personal', 'Comprar insumos',
+       'Registrar consumos reales', 'Produccion en cocina', 'Cargar equipos',
+       'Montaje en el lugar', 'Servicio', 'Desmontaje', 'Cierre y cobro']
+    : ['Confirmar cantidad con el cliente', 'Comprar insumos',
+       'Registrar consumos reales', 'Preparar y freir', 'Montar bandejas',
+       'Cargar transporte', 'Entregar y firmar', 'Cobrar'];
+  var hechas = est === 'Cobrado' ? tareas.length
+             : (est === 'Confirmado' ? 3 : (est === 'Cotizado' ? 1 : 0));
+  tareas.forEach(function (t, i) {
+    demo.checklist.push({
+      id: id + 't' + i, evento_id: id, orden: i + 1, tarea: t,
+      hecho: i < hechas ? 'SI' : '', hecho_por: i < hechas ? 'Demostración' : '',
+      hecho_en: ''
+    });
+  });
+}
+
+function demoEnriquecer(ev) {
+  var mios = demo.consumos.filter(function (c) { return c.evento_id === ev.id; });
+  var tareas = demo.checklist.filter(function (c) { return c.evento_id === ev.id; });
+  var cR = mios.reduce(function (a, c) { return a + num(c.total); }, 0);
+  var p = num(ev.precio_cotizado), cC = num(ev.costo_cotizado);
+  var hechas = tareas.filter(function (t) { return String(t.hecho).toUpperCase() === 'SI'; }).length;
+  var o = {};
+  for (var k in ev) { if (Object.prototype.hasOwnProperty.call(ev, k)) { o[k] = ev[k]; } }
+  o.costo_real = cR;
+  o.consumos_registrados = mios.length;
+  o.desvio_costo = cR - cC;
+  o.desvio_pct = cC > 0 ? (cR - cC) / cC : 0;
+  o.margen_cotizado = p > 0 ? (p - cC) / p : 0;
+  o.margen_real = p > 0 ? (p - cR) / p : 0;
+  o.ganancia_real = p - cR;
+  o.tareas_total = tareas.length;
+  o.tareas_hechas = hechas;
+  o.avance = tareas.length ? hechas / tareas.length : 0;
+  o.alerta_desvio = cC > 0 && cR > cC * 1.05;
+  o.alerta_sin_consumos = ['Entregado', 'Cobrado'].indexOf(ev.estado) >= 0 && !mios.length;
+  return o;
+}
+
+function demoApi(accion, p) {
+  if (!demo) { demoInit(); }
+  var id = function () { return 'x' + Math.random().toString(36).substring(2, 10); };
+  var buscar = function (arr, i) {
+    return arr.filter(function (x) { return x.id === i; })[0];
+  };
+  var quitar = function (arr, i) {
+    var k = arr.map(function (x) { return x.id; }).indexOf(i);
+    if (k >= 0) { arr.splice(k, 1); }
+  };
+  return new Promise(function (resolver, rechazar) {
+    setTimeout(function () {
+      try {
+        switch (accion) {
+          case 'ping': return resolver({ servidor: 'demo' });
+          case 'catalogo': return resolver({
+            config: demo.config, estados: demo.estados,
+            tipos_consumo: demo.tipos_consumo, recetas: demo.recetas,
+            insumos: demo.insumos, plantillas: demo.plantillas,
+            usuarios: demo.usuarios
+          });
+          case 'resumen': return resolver({
+            total_eventos: demo.eventos.length, version_catalogo: hoyISO()
+          });
+          case 'eventos.listar':
+            return resolver({
+              eventos: demo.eventos.map(demoEnriquecer).sort(function (a, b) {
+                return String(b.fecha_evento).localeCompare(String(a.fecha_evento));
+              })
+            });
+          case 'eventos.obtener': {
+            var ev = buscar(demo.eventos, p.id);
+            if (!ev) { throw new Error('Evento no encontrado.'); }
+            var f = function (x) { return x.evento_id === p.id; };
+            return resolver({
+              evento: demoEnriquecer(ev),
+              lineas: demo.lineas.filter(f),
+              consumos: demo.consumos.filter(f),
+              checklist: demo.checklist.filter(f).sort(function (a, b) {
+                return a.orden - b.orden;
+              })
+            });
+          }
+          case 'eventos.crear': {
+            var d = p.evento || {}, nid = id();
+            demo.eventos.push({
+              id: nid, numero: 'EV-DEMO-' + (demo.eventos.length + 1),
+              cliente: d.cliente, contacto: d.contacto || '', tipo: d.tipo || 'PICADERA',
+              descripcion: d.descripcion || '', fecha_evento: d.fecha_evento,
+              hora: d.hora || '', lugar: d.lugar || '', personas: num(d.personas),
+              costo_cotizado: num(d.costo_cotizado), precio_cotizado: num(d.precio_cotizado),
+              estado: 'Cotizado', notas: '', creado_por: estado.usuario,
+              creado_en: '', actualizado_en: ''
+            });
+            var ts = (d.tipo === 'BUFFET')
+              ? ['Confirmar menu, invitados y hora', 'Confirmar personal',
+                 'Comprar insumos', 'Registrar consumos reales', 'Produccion',
+                 'Cargar equipos', 'Montaje', 'Servicio', 'Desmontaje', 'Cobro']
+              : ['Confirmar cantidad con el cliente', 'Comprar insumos',
+                 'Registrar consumos reales', 'Preparar', 'Montar bandejas',
+                 'Transporte', 'Entrega', 'Cobro'];
+            ts.forEach(function (t, i) {
+              demo.checklist.push({ id: id(), evento_id: nid, orden: i + 1, tarea: t,
+                                    hecho: '', hecho_por: '', hecho_en: '' });
+            });
+            return resolver({ id: nid, numero: 'EV-DEMO', tareas: ts.length, lineas: 0 });
+          }
+          case 'eventos.estado': {
+            var e2 = buscar(demo.eventos, p.id);
+            if (e2) { e2.estado = p.estado; }
+            return resolver({ id: p.id, estado: p.estado });
+          }
+          case 'eventos.borrar':
+            quitar(demo.eventos, p.id);
+            ['lineas', 'consumos', 'checklist'].forEach(function (t) {
+              demo[t] = demo[t].filter(function (x) { return x.evento_id !== p.id; });
+            });
+            return resolver({ id: p.id, borrado: true });
+          case 'consumos.crear': {
+            var c = p.consumo || {};
+            var nc = {
+              id: id(), evento_id: c.evento_id, tipo: c.tipo || 'Otro', cod: c.cod || '',
+              descripcion: c.descripcion || '', cantidad: num(c.cantidad),
+              unidad: c.unidad || '', costo_unitario: num(c.costo_unitario),
+              total: num(c.total), registrado_por: estado.usuario || 'Demostración',
+              registrado_en: ''
+            };
+            demo.consumos.unshift(nc);
+            return resolver(nc);
+          }
+          case 'consumos.borrar':
+            quitar(demo.consumos, p.id);
+            return resolver({ id: p.id, borrado: true });
+          case 'checklist.crear': {
+            var t2 = p.tarea || {};
+            var n = demo.checklist.filter(function (x) {
+              return x.evento_id === t2.evento_id;
+            }).length;
+            var nt = { id: id(), evento_id: t2.evento_id, orden: n + 1,
+                       tarea: t2.tarea, hecho: '', hecho_por: '', hecho_en: '' };
+            demo.checklist.push(nt);
+            return resolver(nt);
+          }
+          case 'checklist.marcar': {
+            var tt = buscar(demo.checklist, p.id);
+            if (tt) {
+              var ok = (p.hecho === true);
+              tt.hecho = ok ? 'SI' : '';
+              tt.hecho_por = ok ? (estado.usuario || 'Demostración') : '';
+            }
+            return resolver({ id: p.id, hecho: p.hecho });
+          }
+          default: throw new Error('En modo demostración no está disponible: ' + accion);
+        }
+      } catch (err) { rechazar(err); }
+    }, 220);
+  });
+}
+
+/* --------------------------------------------------------------- EVENTOS DOM */
+function conectarEventos() {
+
+  $$('#barra-inf button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var v = b.dataset.vista;
+      ir(v);
+      if (v === 'ajustes') { pintarAjustes(); }
+      if (v === 'catalogo') { pintarCatalogo(); }
+      if (v === 'eventos') { pintarEventos(); }
+    });
+  });
+  $('#btn-atras').addEventListener('click', function () { ir('eventos'); pintarEventos(); });
+  $('#chip-con').addEventListener('click', function () {
+    if (estado.cola.length) {
+      sincronizar().then(function (n) {
+        if (n) { aviso(n + ' cambio(s) enviados.', 'bien'); return cargarEventos(); }
+        aviso('Todavía no se pudieron enviar los pendientes.');
+      });
+    } else { cargarEventos(); }
+  });
+
+  /* lista de eventos */
+  $('#lista-eventos').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.item');
+    if (b) { abrirDetalle(b.dataset.id); }
+  });
+  $('#panel-proximos').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.item');
+    if (b) { abrirDetalle(b.dataset.id); }
+  });
+  $('#filtros').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.pastilla');
+    if (!b) { return; }
+    estado.filtro = b.dataset.f || '';
+    pintarEventos();
+  });
+  var tBuscar = null;
+  $('#buscar').addEventListener('input', function (ev) {
+    clearTimeout(tBuscar);
+    var v = ev.target.value;
+    tBuscar = setTimeout(function () { estado.buscar = v; pintarEventos(); }, 180);
+  });
+
+  /* catalogo */
+  $('#filtros-cat').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.pastilla');
+    if (!b) { return; }
+    estado.catTab = b.dataset.cat;
+    $$('#filtros-cat .pastilla').forEach(function (x) {
+      x.classList.toggle('activa', x === b);
+    });
+    pintarCatalogo();
+  });
+  var tCat = null;
+  $('#buscar-cat').addEventListener('input', function () {
+    clearTimeout(tCat); tCat = setTimeout(pintarCatalogo, 180);
+  });
+
+  /* nuevo evento */
+  var fn = $('#form-nuevo');
+  function previoMargen() {
+    var c = num(fn.costo_cotizado.value), p = num(fn.precio_cotizado.value);
+    var el = $('#nuevo-margen');
+    if (!p) { el.textContent = 'Margen de la cotización: —'; el.className = 'margen-previo'; return; }
+    var m = (p - c) / p;
+    var tipo = fn.tipo.value;
+    var obj = tipo === 'BUFFET' ? 0.5 : (tipo === 'MIXTO' ? 0.35 : 0.2);
+    el.textContent = 'Margen de la cotización: ' + pct(m) +
+      '  ·  objetivo ' + pct(obj) +
+      (m < obj - 0.005 ? '  ·  por debajo del objetivo' : '  ·  cumple');
+    el.className = 'margen-previo' + (m < obj - 0.005 ? ' malo' : '');
+  }
+  fn.costo_cotizado.addEventListener('input', previoMargen);
+  fn.precio_cotizado.addEventListener('input', previoMargen);
+  fn.tipo.addEventListener('change', previoMargen);
+  fn.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var fd = new FormData(fn), o = {};
+    fd.forEach(function (v, k) { o[k] = typeof v === 'string' ? v.trim() : v; });
+    if (!o.cliente || !o.fecha_evento) {
+      aviso('El cliente y la fecha son obligatorios.', 'mal'); return;
+    }
+    if (!estado.demo && !navigator.onLine) {
+      aviso('Crear un evento necesita conexión. Inténtelo cuando tenga señal.', 'mal');
+      return;
+    }
+    var btn = $('button[type=submit]', fn);
+    btn.disabled = true; btn.textContent = 'Creando…';
+    api('eventos.crear', { evento: o }).then(function (r) {
+      fn.reset(); previoMargen();
+      aviso('Evento creado con ' + r.tareas + ' tareas.', 'bien');
+      return cargarEventos().then(function () {
+        if (r.id) { abrirDetalle(r.id); } else { ir('eventos'); pintarEventos(); }
+      });
+    }).catch(function (err) {
+      aviso(err.message, 'mal');
+    }).then(function () {
+      btn.disabled = false; btn.textContent = 'Crear evento';
+    });
+  });
+
+  /* detalle: pestanas */
+  $('#detalle-pestanas').addEventListener('click', function (ev) {
+    var b = ev.target.closest('.pastilla');
+    if (!b) { return; }
+    estado.tab = b.dataset.tab;
+    $$('#detalle-pestanas .pastilla').forEach(function (x) {
+      x.classList.toggle('activa', x === b);
+    });
+    pintarPestana();
+  });
+
+  /* detalle: acciones delegadas */
+  $('#detalle-cab').addEventListener('change', function (ev) {
+    if (ev.target.id !== 'sel-estado') { return; }
+    var nuevo = ev.target.value, anterior = estado.detalle.evento.estado;
+    escribir('eventos.estado', { id: estado.detalle.evento.id, estado: nuevo },
+             'Estado -> ' + nuevo)
+      .then(function () {
+        estado.detalle.evento.estado = nuevo;
+        aviso('Estado actualizado a ' + nuevo + '.', 'bien');
+        return refrescarDetalle();
+      })
+      .catch(function (err) {
+        if (err.pendiente) {
+          estado.detalle.evento.estado = nuevo;
+          recalcularLocal(); pintarDetalle();
+          aviso('Sin conexión: el cambio de estado quedó pendiente.');
+          return;
+        }
+        ev.target.value = anterior;
+        aviso(err.message, 'mal');
+      });
+  });
+
+  $('#detalle-cuerpo').addEventListener('click', function (ev) {
+    if (ev.target.id === 'btn-nueva-tarea') { hojaTarea(); return; }
+    if (ev.target.id === 'btn-nuevo-consumo') { hojaConsumo(); return; }
+    var bx = ev.target.closest('[data-borrar-consumo]');
+    if (bx) {
+      var cid = bx.dataset.borrarConsumo;
+      var c = (estado.detalle.consumos || []).filter(function (x) { return x.id === cid; })[0];
+      if (!confirm('¿Borrar el consumo «' + (c ? c.descripcion : '') + '» de ' +
+                   dinero(c ? c.total : 0) + '?\n\nSe elimina de la hoja de cálculo y ' +
+                   'el costo real del evento baja.')) { return; }
+      escribir('consumos.borrar', { id: cid }, 'Borrar consumo')
+        .then(function () { aviso('Consumo borrado.', 'bien'); return refrescarDetalle(); })
+        .catch(function (err) {
+          if (err.pendiente) {
+            estado.detalle.consumos = estado.detalle.consumos.filter(function (x) {
+              return x.id !== cid;
+            });
+            recalcularLocal(); pintarDetalle();
+            aviso('Sin conexión: el borrado quedó pendiente.');
+            return;
+          }
+          aviso(err.message, 'mal');
+        });
+    }
+  });
+
+  $('#detalle-cuerpo').addEventListener('change', function (ev) {
+    var chk = ev.target.closest('[data-tarea]');
+    if (!chk) { return; }
+    var tid = chk.dataset.tarea, hecho = chk.checked;
+    var t = (estado.detalle.checklist || []).filter(function (x) { return x.id === tid; })[0];
+    if (t) {
+      t.hecho = hecho ? 'SI' : '';
+      t.hecho_por = hecho ? (estado.usuario || '') : '';
+      recalcularLocal(); pintarDetalle();
+    }
+    escribir('checklist.marcar', { id: tid, hecho: hecho }, 'Tarea marcada')
+      .then(function () { return cargarEventos(true); })
+      .catch(function (err) {
+        if (err.pendiente) { aviso('Sin conexión: la marca quedó pendiente.'); return; }
+        if (t) { t.hecho = hecho ? '' : 'SI'; recalcularLocal(); pintarDetalle(); }
+        aviso(err.message, 'mal');
+      });
+  });
+
+  $('#btn-borrar-evento').addEventListener('click', function () {
+    var e = estado.detalle && estado.detalle.evento;
+    if (!e) { return; }
+    if (!estado.demo && !navigator.onLine) {
+      aviso('Borrar un evento necesita conexión.', 'mal'); return;
+    }
+    if (!confirm('¿Borrar el evento ' + e.numero + ' de ' + e.cliente + '?\n\n' +
+                 'Se borran también sus líneas cotizadas, consumos y checklist. ' +
+                 'Esto no se puede deshacer.')) { return; }
+    if (!confirm('Confirme otra vez: se eliminarán ' +
+                 num(e.consumos_registrados) + ' consumo(s) y ' +
+                 num(e.tareas_total) + ' tarea(s) de la hoja de cálculo.')) { return; }
+    api('eventos.borrar', { id: e.id }).then(function () {
+      aviso('Evento borrado.', 'bien');
+      estado.detalle = null;
+      ir('eventos');
+      return cargarEventos();
+    }).catch(function (err) { aviso(err.message, 'mal'); });
+  });
+
+  /* ajustes */
+  $('#form-ajustes').addEventListener('submit', guardarAjustes);
+  $('#btn-probar').addEventListener('click', probarConexion);
+  $('#btn-recargar').addEventListener('click', function () {
+    cargarCatalogo(true).then(pintarAjustes);
+  });
+  $('#btn-sincronizar').addEventListener('click', function () {
+    sincronizar().then(function (n) {
+      aviso(n ? n + ' cambio(s) enviados.' : 'No hay pendientes que enviar.',
+            n ? 'bien' : '');
+      return cargarEventos().then(pintarAjustes);
+    });
+  });
+  $('#btn-limpiar').addEventListener('click', function () {
+    if (estado.cola.length &&
+        !confirm('Hay ' + estado.cola.length + ' cambio(s) pendientes que se perderán. ' +
+                 '¿Continuar?')) { return; }
+    if (!confirm('¿Borrar la copia local de catálogo, eventos y pendientes?\n\n' +
+                 'Su hoja de cálculo no se toca.')) { return; }
+    [LS.cat, LS.ev, LS.cola, LS.fecha].forEach(function (k) {
+      try { localStorage.removeItem(k); } catch (e) { /* nada */ }
+    });
+    if (window.caches && caches.keys) {
+      caches.keys().then(function (ks) {
+        ks.forEach(function (k) { caches.delete(k); });
+      }).catch(function () { /* nada */ });
+    }
+    estado.catalogo = null; estado.eventos = []; estado.cola = []; estado.sync = '';
+    pintarChip(); pintarPanel(); pintarEventos(); pintarCatalogo(); pintarAjustes();
+    aviso('Datos locales borrados.', 'bien');
+  });
+
+  /* hoja inferior */
+  $('#hoja-cerrar').addEventListener('click', cerrarHoja);
+  $('#velo').addEventListener('click', cerrarHoja);
+
+  /* conexion */
+  window.addEventListener('online', function () {
+    pintarChip();
+    sincronizar().then(function (n) {
+      if (n) { aviso(n + ' cambio(s) enviados al recuperar la conexión.', 'bien'); }
+      return cargarEventos(true);
+    });
+  });
+  window.addEventListener('offline', pintarChip);
+}
+
+/* ------------------------------------------------------------------ ARRANQUE */
+function arrancar() {
+  var cfg = leerLS(LS.cfg, {});
+  estado.url = cfg.url || '';
+  estado.token = cfg.token || '';
+  estado.usuario = cfg.usuario || '';
+  estado.demo = !!cfg.demo;
+  estado.catalogo = leerLS(LS.cat, null);
+  estado.eventos = leerLS(LS.ev, []);
+  estado.cola = leerLS(LS.cola, []);
+  estado.sync = leerLS(LS.fecha, '');
+
+  /* Sin configurar y sin datos: arranca en demostración para que se pueda ver. */
+  if (!estado.url && !estado.token && !estado.eventos.length && cfg.demo === undefined) {
+    estado.demo = true;
+    guardarLS(LS.cfg, { url: '', token: '', usuario: '', demo: true });
+  }
+
+  conectarEventos();
+  pintarChip();
+  pintarPanel();
+  pintarEventos();
+  pintarAjustes();
+
+  $('#splash').classList.add('oculto');
+
+  cargarCatalogo(false)
+    .then(function () { return sincronizar(); })
+    .then(function () { return cargarEventos(); })
+    .then(function () { pintarCatalogo(); pintarAjustes(); });
+
+  var seguro = location.protocol === 'https:' ||
+               location.hostname === 'localhost' ||
+               location.hostname === '127.0.0.1';
+  if ('serviceWorker' in navigator && seguro) {
+    navigator.serviceWorker.register('sw.js').catch(function () { /* opcional */ });
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', arrancar);
+} else {
+  arrancar();
+}

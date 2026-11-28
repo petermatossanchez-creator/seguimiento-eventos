@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<title>Seguimiento de Eventos</title>
+<meta name="description" content="Seguimiento de picaderas y buffets: estados, checklist, consumos reales y margen.">
+<meta name="theme-color" content="#1B4332">
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Eventos">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="apple-touch-icon" href="iconos/icono-180.png">
+<link rel="icon" type="image/png" sizes="192x192" href="iconos/icono-192.png">
+<link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+
+<div id="splash">
+  <div class="splash-logo">SC</div>
+  <p>Cargando…</p>
+</div>
+
+<header id="barra-sup">
+  <button id="btn-atras" class="icono" aria-label="Volver" hidden>&#8249;</button>
+  <h1 id="titulo">Panel</h1>
+  <button id="chip-con" class="chip" aria-live="polite" title="Estado de la conexión">—</button>
+</header>
+
+<main id="contenido">
+
+  <!-- ============ PANEL ============ -->
+  <section id="v-panel" class="vista activa">
+    <div id="panel-kpis" class="kpis"></div>
+    <h2 class="titulo-seccion">Próximos eventos</h2>
+    <div id="panel-proximos" class="lista"></div>
+    <h2 class="titulo-seccion">Avisos</h2>
+    <div id="panel-avisos" class="lista"></div>
+    <p id="panel-catalogo" class="nota"></p>
+  </section>
+
+  <!-- ============ EVENTOS ============ -->
+  <section id="v-eventos" class="vista">
+    <div class="buscador">
+      <input id="buscar" type="search" placeholder="Buscar cliente, número o lugar" autocomplete="off">
+    </div>
+    <div id="filtros" class="filtros"></div>
+    <div id="lista-eventos" class="lista"></div>
+  </section>
+
+  <!-- ============ NUEVO ============ -->
+  <section id="v-nuevo" class="vista">
+    <form id="form-nuevo" class="tarjeta">
+      <h2 class="titulo-seccion sin-margen">Datos mínimos</h2>
+      <p class="nota">Solo el cliente y la fecha son obligatorios. El resto se puede
+         completar después desde la ficha del evento.</p>
+
+      <label>Cliente *
+        <input name="cliente" required autocomplete="off" placeholder="Nombre del cliente">
+      </label>
+      <label>Fecha del evento *
+        <input name="fecha_evento" type="date" required>
+      </label>
+      <label>Tipo de servicio
+        <select name="tipo">
+          <option value="PICADERA">Picadera</option>
+          <option value="BUFFET">Buffet</option>
+          <option value="MIXTO">Mixto</option>
+        </select>
+      </label>
+      <div class="fila-2">
+        <label>Personas / unidades
+          <input name="personas" type="number" min="0" step="1" inputmode="numeric" placeholder="0">
+        </label>
+        <label>Hora
+          <input name="hora" type="text" placeholder="7:00 p.m." autocomplete="off">
+        </label>
+      </div>
+      <label>Teléfono / contacto
+        <input name="contacto" type="tel" placeholder="809-000-0000" autocomplete="off">
+      </label>
+      <label>Lugar
+        <input name="lugar" type="text" placeholder="Salón, dirección o sector" autocomplete="off">
+      </label>
+
+      <h2 class="titulo-seccion">Respaldo financiero</h2>
+      <p class="nota">Copie estas dos cifras de la calculadora del Excel. Con ellas
+         la app puede comparar el costo real contra lo cotizado.</p>
+      <div class="fila-2">
+        <label>Costo cotizado
+          <input name="costo_cotizado" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00">
+        </label>
+        <label>Precio cotizado
+          <input name="precio_cotizado" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00">
+        </label>
+      </div>
+      <p id="nuevo-margen" class="margen-previo">Margen de la cotización: —</p>
+
+      <label>Descripción
+        <textarea name="descripcion" rows="2" placeholder="Qué incluye el servicio"></textarea>
+      </label>
+
+      <button type="submit" class="btn-primario">Crear evento</button>
+      <p class="nota">Al crear el evento se genera solo el checklist de trabajo
+         según el tipo de servicio.</p>
+    </form>
+  </section>
+
+  <!-- ============ CATALOGO ============ -->
+  <section id="v-catalogo" class="vista">
+    <div class="buscador">
+      <input id="buscar-cat" type="search" placeholder="Buscar receta o insumo" autocomplete="off">
+    </div>
+    <div id="filtros-cat" class="filtros">
+      <button class="pastilla activa" data-cat="recetas">Recetas</button>
+      <button class="pastilla" data-cat="insumos">Insumos</button>
+    </div>
+    <div id="lista-catalogo" class="lista"></div>
+  </section>
+
+  <!-- ============ AJUSTES ============ -->
+  <section id="v-ajustes" class="vista">
+    <form id="form-ajustes" class="tarjeta">
+      <h2 class="titulo-seccion sin-margen">Conexión con su hoja de cálculo</h2>
+      <label>URL de la aplicación web de Apps Script
+        <input name="url" type="url" placeholder="https://script.google.com/macros/s/…/exec"
+               autocomplete="off" spellcheck="false">
+      </label>
+      <label>Token de acceso
+        <input name="token" type="text" placeholder="El que imprimió instalar()"
+               autocomplete="off" spellcheck="false">
+      </label>
+      <label>Su nombre
+        <input name="usuario" type="text" placeholder="Para saber quién registró cada cosa" autocomplete="off">
+      </label>
+      <label class="check">
+        <input name="demo" type="checkbox">
+        <span>Modo demostración (datos de ejemplo, sin conectarse a nada)</span>
+      </label>
+      <div class="fila-2">
+        <button type="submit" class="btn-primario">Guardar</button>
+        <button type="button" id="btn-probar" class="btn-secundario">Probar conexión</button>
+      </div>
+      <p id="ajustes-estado" class="nota"></p>
+    </form>
+
+    <div class="tarjeta">
+      <h2 class="titulo-seccion sin-margen">Datos guardados en este teléfono</h2>
+      <p id="ajustes-cache" class="nota"></p>
+      <div class="fila-2">
+        <button type="button" id="btn-recargar" class="btn-secundario">Recargar catálogo</button>
+        <button type="button" id="btn-sincronizar" class="btn-secundario">Enviar pendientes</button>
+      </div>
+      <button type="button" id="btn-limpiar" class="btn-peligro">Borrar datos locales</button>
+      <p class="nota">Borrar datos locales no toca su hoja de cálculo: solo limpia la
+         copia que guarda este teléfono.</p>
+    </div>
+
+    <div class="tarjeta">
+      <h2 class="titulo-seccion sin-margen">Cómo instalar en el iPhone</h2>
+      <ol class="pasos">
+        <li>Abra esta página en <strong>Safari</strong> (no en Chrome).</li>
+        <li>Toque el botón <strong>Compartir</strong> en la barra inferior.</li>
+        <li>Elija <strong>Añadir a pantalla de inicio</strong>.</li>
+        <li>Ábrala desde el icono: queda a pantalla completa, como una app.</li>
+      </ol>
+      <p id="version-app" class="nota"></p>
+    </div>
+  </section>
+
+  <!-- ============ DETALLE DEL EVENTO ============ -->
+  <section id="v-detalle" class="vista">
+    <div id="detalle-cab"></div>
+    <div id="detalle-finanzas"></div>
+    <div id="detalle-pestanas" class="filtros">
+      <button class="pastilla activa" data-tab="checklist">Checklist</button>
+      <button class="pastilla" data-tab="consumos">Consumos</button>
+      <button class="pastilla" data-tab="cotizado">Cotizado</button>
+    </div>
+    <div id="detalle-cuerpo"></div>
+    <div class="zona-peligro">
+      <button type="button" id="btn-borrar-evento" class="btn-peligro">Borrar este evento</button>
+    </div>
+  </section>
+
+</main>
+
+<nav id="barra-inf">
+  <button data-vista="panel" class="activa"><span class="ico">&#9638;</span>Panel</button>
+  <button data-vista="eventos"><span class="ico">&#9776;</span>Eventos</button>
+  <button data-vista="nuevo"><span class="ico">&#43;</span>Nuevo</button>
+  <button data-vista="catalogo"><span class="ico">&#9750;</span>Catálogo</button>
+  <button data-vista="ajustes"><span class="ico">&#9881;</span>Ajustes</button>
+</nav>
+
+<!-- Hoja inferior reutilizable para formularios cortos -->
+<div id="velo" class="velo oculto"></div>
+<div id="hoja" class="hoja oculta" role="dialog" aria-modal="true">
+  <div class="hoja-barra"><span id="hoja-titulo"></span>
+    <button id="hoja-cerrar" class="icono" aria-label="Cerrar">&#10005;</button></div>
+  <div id="hoja-cuerpo"></div>
+</div>
+
+<div id="aviso" class="aviso oculto" role="status" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
