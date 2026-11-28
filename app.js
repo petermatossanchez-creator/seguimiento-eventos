@@ -4,7 +4,7 @@
    ========================================================================= */
 'use strict';
 
-var VERSION = '3.2.0';
+var VERSION = '3.3.0';
 
 var LS = {
   cfg: 'sev.cfg', cat: 'sev.catalogo', ev: 'sev.eventos',
@@ -1577,6 +1577,7 @@ function hojaCotizacionDatos() {
       documento: cfg.documento || 'COTIZACIÓN / FACTURA',
       leyenda_fiscal: cfg.leyenda_fiscal || 'CON COMPROBANTE FISCAL (NCF)',
       telefono: cfg.telefono || '', instagram: cfg.instagram || '',
+      rnc: cfg.rnc || '',
       numero: g2.numero, fecha: g2.fecha, cliente: g2.cliente,
       rnc_cliente: g2.rnc_cliente, ncf: g2.ncf,
       condicion_pago: g2.condicion_pago, lugar: g2.lugar,
@@ -1767,14 +1768,64 @@ function cargarCatalogo(forzar) {
     estado.catalogo = d;
     guardarLS(LS.cat, d);
     if (forzar) { aviso('Catálogo actualizado.', 'bien'); }
-    pintarCatalogo(); pintarPanel();
+    pintarCatalogo(); pintarPanel(); pintarNegocio();
   }).catch(function (err) {
     if (forzar) { aviso(err.message, 'mal'); }
   });
 }
 
 /* --------------------------------------------------------------- AJUSTES */
+var CAMPOS_NEGOCIO = [
+  ['negocio', 'Nombre del negocio', 'Bocadillos Rich Taste'],
+  ['subtitulo', 'Linea de servicios', 'CATERING - PICADERAS - BUFFET - EVENTOS'],
+  ['rnc', 'RNC del negocio (sale en la cotizacion)', '1-31-00000-0'],
+  ['telefono', 'Telefono de cotizaciones', '829-000-0000'],
+  ['instagram', 'Instagram', '@sucuenta'],
+  ['documento', 'Titulo del documento', 'COTIZACION / FACTURA'],
+  ['leyenda_fiscal', 'Linea bajo el titulo', 'CON COMPROBANTE FISCAL (NCF)']
+];
+
+function pintarNegocio() {
+  var cont = $('#negocio-campos');
+  if (!cont) { return; }
+  if (!puede('config')) {
+    cont.innerHTML = '<p class="nota">Su servidor todavia no permite guardar ' +
+      'estos datos desde la app.</p>';
+    $('#btn-negocio').hidden = true;
+    return;
+  }
+  var cfg = (estado.catalogo && estado.catalogo.config) || {};
+  cont.innerHTML = CAMPOS_NEGOCIO.map(function (x) {
+    return '<label>' + esc(x[1]) + '<input name="' + x[0] + '" autocomplete="off" ' +
+      'placeholder="' + esc(x[2]) + '" value="' + esc(cfg[x[0]] || '') +
+      '"></label>';
+  }).join('');
+  $('#btn-negocio').hidden = false;
+}
+
+function guardarNegocio() {
+  var cont = $('#negocio-campos');
+  var cambios = {};
+  CAMPOS_NEGOCIO.forEach(function (x) {
+    var el = cont.querySelector('[name="' + x[0] + '"]');
+    if (el) { cambios[x[0]] = el.value.trim(); }
+  });
+  var b = $('#btn-negocio');
+  b.disabled = true; b.textContent = 'Guardando...';
+  api('config.guardar', { cambios: cambios }).then(function () {
+    return cargarCatalogo(true);
+  }).then(function () {
+    pintarNegocio();
+    aviso('Datos del negocio guardados. Ya salen en la cotizacion.', 'bien');
+  }).catch(function (err) {
+    aviso(err.message, 'mal');
+  }).then(function () {
+    b.disabled = false; b.textContent = 'Guardar datos del negocio';
+  });
+}
+
 function pintarAjustes() {
+  pintarNegocio();
   var f = $('#form-ajustes');
   f.url.value = estado.url; f.token.value = estado.token;
   f.usuario.value = estado.usuario; f.demo.checked = estado.demo;
@@ -2355,6 +2406,7 @@ function conectarEventos() {
       return cargarEventos().then(pintarAjustes);
     });
   });
+  $('#btn-negocio').addEventListener('click', guardarNegocio);
   $('#btn-enlace').addEventListener('click', function () {
     if (!estado.url || !estado.token) {
       aviso('Primero conecte esta app con su hoja.', 'mal'); return;

@@ -76,9 +76,43 @@ var PDF = (function () {
     if (d.logo) {
       try { doc.addImage(d.logo, 'JPEG', M, 42, 61, 61); } catch (e) { /* sigue */ }
     }
-    txt(doc, String(d.negocio).toUpperCase(), M + 73, 78, { tam: 16.5, peso: 'bold', color: VERDE });
-    txt(doc, d.subtitulo, M + 73, 93,
-        { tam: 8, color: GRIS, espaciado: 1.1 });
+    /* El bloque de la derecha arranca cerca de x=400, asi que el izquierdo
+       no puede pasar de 388. Primero se reduce la letra; si aun no cabe, el
+       nombre se parte en dos lineas. Antes se montaba sobre el titulo. */
+    var xIzq = M + 73;
+    var maxIzq = 388 - xIzq;
+    var nombre = String(d.negocio || '').toUpperCase();
+    var tamN = encajar(doc, nombre, maxIzq, 16.5, 9, 'bold', 0);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(tamN);
+    var lineasN = doc.splitTextToSize(nombre, maxIzq).slice(0, 2);
+    var y = lineasN.length > 1 ? 68 : 76;
+    lineasN.forEach(function (t, i) {
+      txt(doc, t, xIzq, y + i * (tamN + 2), { tam: tamN, peso: 'bold',
+                                              color: VERDE });
+    });
+    y += (lineasN.length - 1) * (tamN + 2) + 15;
+
+    var sub = String(d.subtitulo || '');
+    if (sub) {
+      var esp = 1.1;
+      var tamS = encajar(doc, sub, maxIzq, 8, 6, 'normal', esp);
+      if (tamS <= 6.5) { esp = 0.3; }
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(tamS);
+      doc.setCharSpace(esp);
+      var lineasS = doc.splitTextToSize(sub, maxIzq).slice(0, 2);
+      doc.setCharSpace(0);
+      lineasS.forEach(function (t, i) {
+        txt(doc, t, xIzq, y + i * (tamS + 2.5), { tam: tamS, color: GRIS,
+                                                  espaciado: esp });
+      });
+      y += (lineasS.length - 1) * (tamS + 2.5) + 13;
+    }
+    if (d.rnc) {
+      txt(doc, 'RNC: ' + d.rnc, xIzq, Math.min(y, 124),
+          { tam: 8.5, peso: 'bold', color: GRIS });
+    }
 
     txt(doc, d.documento, D, 72, { tam: 13.5, peso: 'bold', align: 'right' });
     txt(doc, d.leyenda_fiscal, D, 86,
@@ -97,6 +131,22 @@ var PDF = (function () {
     if (pagina > 1) {
       txt(doc, 'Continuación', M, 152, { tam: 8, color: GRIS });
     }
+  }
+
+  /* Reduce el tamano de letra hasta que el texto quepa en el ancho dado. */
+  function encajar(doc, texto, maxAncho, tamIni, tamMin, peso, espaciado) {
+    var t = String(texto || '');
+    if (!t) { return tamIni; }
+    doc.setFont('helvetica', peso || 'normal');
+    var tam = tamIni;
+    while (tam > tamMin) {
+      doc.setFontSize(tam);
+      var ancho = doc.getTextWidth(t) +
+                  (espaciado ? espaciado * Math.max(0, t.length - 1) : 0);
+      if (ancho <= maxAncho) { break; }
+      tam -= 0.5;
+    }
+    return tam;
   }
 
   function anchoBold(doc, t, tam) {

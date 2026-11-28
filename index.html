@@ -13,7 +13,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="apple-touch-icon" href="iconos/icono-180.png">
 <link rel="icon" type="image/png" sizes="192x192" href="iconos/icono-192.png">
-<link rel="stylesheet" href="estilos.css?v=3.2.0">
+<link rel="stylesheet" href="estilos.css?v=3.3.0">
 </head>
 <body>
 
@@ -158,6 +158,14 @@
     </form>
 
     <div class="tarjeta">
+      <h2 class="titulo-seccion sin-margen">Datos del negocio</h2>
+      <p class="nota">Estos datos encabezan la cotización que recibe el cliente.</p>
+      <div id="negocio-campos"></div>
+      <button type="button" id="btn-negocio" class="btn-primario">
+        Guardar datos del negocio</button>
+    </div>
+
+    <div class="tarjeta">
       <h2 class="titulo-seccion sin-margen">Datos guardados en este teléfono</h2>
       <p id="ajustes-cache" class="nota"></p>
       <div class="fila-2">
@@ -220,9 +228,9 @@
 
 <div id="aviso" class="aviso oculto" role="status" aria-live="polite"></div>
 
-<script src="vendor/jspdf.umd.min.js?v=3.2.0"></script>
-<script src="cotizacion.js?v=3.2.0"></script>
-<script src="config.js?v=3.2.0"></script>
-<script src="app.js?v=3.2.0"></script>
+<script src="vendor/jspdf.umd.min.js?v=3.3.0"></script>
+<script src="cotizacion.js?v=3.3.0"></script>
+<script src="config.js?v=3.3.0"></script>
+<script src="app.js?v=3.3.0"></script>
 </body>
 </html>
